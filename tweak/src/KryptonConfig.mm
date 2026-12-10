@@ -135,34 +135,63 @@ id KRGetObjectProperty(id obj, NSString *selectorName) {
 }
 
 UIColor *KRColorCanvas(void) {
-    return [UIColor colorWithRed:0x09 / 255.0 green:0x0A / 255.0 blue:0x0D / 255.0 alpha:1.0];
-}
-UIColor *KRColorSurface(void) {
-    return [UIColor colorWithRed:0x12 / 255.0 green:0x14 / 255.0 blue:0x1A / 255.0 alpha:1.0];
-}
-UIColor *KRColorPanel(void) {
     return [UIColor colorWithRed:0x18 / 255.0 green:0x1B / 255.0 blue:0x23 / 255.0 alpha:1.0];
 }
+UIColor *KRColorSurface(void) {
+    return [UIColor colorWithRed:0x19 / 255.0 green:0x1B / 255.0 blue:0x27 / 255.0 alpha:1.0];
+}
+UIColor *KRColorPanel(void) {
+    return [UIColor colorWithRed:0x20 / 255.0 green:0x23 / 255.0 blue:0x32 / 255.0 alpha:1.0];
+}
 UIColor *KRColorControl(void) {
-    return [UIColor colorWithRed:0x22 / 255.0 green:0x26 / 255.0 blue:0x31 / 255.0 alpha:1.0];
+    return [UIColor colorWithRed:0x29 / 255.0 green:0x2D / 255.0 blue:0x40 / 255.0 alpha:1.0];
 }
 UIColor *KRColorBorder(void) {
-    return [UIColor colorWithRed:0x2B / 255.0 green:0x30 / 255.0 blue:0x3E / 255.0 alpha:0.95];
+    return [UIColor colorWithRed:0x34 / 255.0 green:0x39 / 255.0 blue:0x4F / 255.0 alpha:0.65];
+}
+UIColor *KRColorIconMuted(void) {
+    return [UIColor colorWithRed:0x98 / 255.0 green:0x99 / 255.0 blue:0x9E / 255.0 alpha:1.0];
 }
 UIColor *KRColorTextPrimary(void) {
-    return [UIColor colorWithRed:0xF4 / 255.0 green:0xF6 / 255.0 blue:0xFA / 255.0 alpha:1.0];
+    return [UIColor colorWithRed:0xF2 / 255.0 green:0xF3 / 255.0 blue:0xF7 / 255.0 alpha:1.0];
 }
 UIColor *KRColorTextSecondary(void) {
-    return [UIColor colorWithRed:0x9B / 255.0 green:0xA3 / 255.0 blue:0xB4 / 255.0 alpha:1.0];
+    return [UIColor colorWithRed:0xA8 / 255.0 green:0xAB / 255.0 blue:0xB5 / 255.0 alpha:1.0];
 }
 UIColor *KRColorTextMuted(void) {
-    return [UIColor colorWithRed:0x69 / 255.0 green:0x71 / 255.0 blue:0x84 / 255.0 alpha:1.0];
+    return [UIColor colorWithRed:0x6E / 255.0 green:0x73 / 255.0 blue:0x85 / 255.0 alpha:1.0];
+}
+UIColor *KRColorAccentMint(void) {
+    return [UIColor colorWithRed:0x00 / 255.0 green:0xE5 / 255.0 blue:0x95 / 255.0 alpha:1.0];
 }
 UIColor *KRColorAccentBlue(void) {
-    return [UIColor colorWithRed:0x5E / 255.0 green:0x8B / 255.0 blue:0xFF / 255.0 alpha:1.0];
+    return KRColorAccentMint();
 }
 UIColor *KRColorAccentViolet(void) {
-    return [UIColor colorWithRed:0x8B / 255.0 green:0x6B / 255.0 blue:0xFF / 255.0 alpha:1.0];
+    return KRColorAccentMint();
+}
+
+UIImage *KRNativeIconNamed(NSArray<NSString *> *assetNames, NSString *sfSymbolFallback) {
+    for (NSString *name in assetNames) {
+        if (!name.length) {
+            continue;
+        }
+        UIImage *img = [UIImage imageNamed:name];
+        if (img) {
+            return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        }
+    }
+    if (sfSymbolFallback.length) {
+        if (@available(iOS 13.0, *)) {
+            UIImageSymbolConfiguration *cfg =
+                [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightMedium];
+            UIImage *sym = [UIImage systemImageNamed:sfSymbolFallback withConfiguration:cfg];
+            if (sym) {
+                return [sym imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+        }
+    }
+    return nil;
 }
 
 UIWindow *KRFindKeyWindow(void) {

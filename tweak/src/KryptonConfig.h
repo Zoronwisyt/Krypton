@@ -32,17 +32,22 @@ BOOL KRHookVoidBoolAfter(Class _Nullable cls, SEL sel, void (^afterBlock)(id sel
 /// Crash-safe @objc object getter helper (checks respondsToSelector:, never throws NSUndefinedKeyException).
 id _Nullable KRGetObjectProperty(id _Nullable obj, NSString *selectorName);
 
-/// Shared Obsidian & Charcoal UI palette.
+/// Shared Alight Motion Native Editor & Control Palette.
 UIColor *KRColorCanvas(void);
 UIColor *KRColorSurface(void);
 UIColor *KRColorPanel(void);
 UIColor *KRColorControl(void);
 UIColor *KRColorBorder(void);
+UIColor *KRColorIconMuted(void);
 UIColor *KRColorTextPrimary(void);
 UIColor *KRColorTextSecondary(void);
 UIColor *KRColorTextMuted(void);
+UIColor *KRColorAccentMint(void);
 UIColor *KRColorAccentBlue(void);
 UIColor *KRColorAccentViolet(void);
+
+/// Resolves a bundled Assets.car template icon first, falling back to an SF Symbol if needed.
+UIImage *_Nullable KRNativeIconNamed(NSArray<NSString *> *assetNames, NSString *_Nullable sfSymbolFallback);
 
 /// Walks connectedScenes -> key UIWindow -> presented/child VC hierarchy for `className`.
 UIViewController *_Nullable KRFindActiveViewControllerOfClassName(NSString *className);

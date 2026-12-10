@@ -5,9 +5,9 @@
 #import <UIKit/UIKit.h>
 #include <objc/runtime.h>
 
-static const void *kKryptonHUDTagKey = &kKryptonHUDTagKey;
-static const void *kKryptonThemedKey = &kKryptonThemedKey;
-static __weak UIView *gActiveStudioHUD = nil;
+static const void *kKRPreviewBarControlsKey = &kKRPreviewBarControlsKey;
+static const void *kKRTimelineRulerControlsKey = &kKRTimelineRulerControlsKey;
+static __weak UIView *gActiveTelemetryPill = nil;
 
 // MARK: - Control Auditor
 
@@ -92,7 +92,72 @@ static __weak UIView *gActiveStudioHUD = nil;
 
 @end
 
-// MARK: - Krypton Settings & Diagnostics Modal
+NSDictionary *KRRunControlAuditInKeyWindow(void) {
+    return [KryptonControlAuditor runAuditInWindow:KRFindKeyWindow()];
+}
+
+// MARK: - Native Editor Toast Helper
+
+static void KRShowEditorHintToast(NSString *message) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *editVC = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion13ProjectEditVC");
+        UIView *host = editVC.view ?: KRFindKeyWindow();
+        if (!host || !message.length) {
+            return;
+        }
+
+        UIView *pill = [[UIView alloc] init];
+        pill.backgroundColor = [KRColorControl() colorWithAlphaComponent:0.95];
+        pill.layer.cornerRadius = 6.0;
+        if (@available(iOS 13.0, *)) {
+            pill.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        pill.userInteractionEnabled = NO;
+        pill.alpha = 0.0;
+        pill.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UILabel *lbl = [[UILabel alloc] init];
+        lbl.text = message;
+        lbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        lbl.textColor = [UIColor colorWithRed:0xD5 / 255.0 green:0xD8 / 255.0 blue:0xE2 / 255.0 alpha:1.0];
+        lbl.translatesAutoresizingMaskIntoConstraints = NO;
+        [pill addSubview:lbl];
+
+        [host addSubview:pill];
+
+        UIViewController *barVC = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC");
+        NSLayoutYAxisAnchor *bottomAnchor = (barVC && [barVC.view isDescendantOfView:host])
+            ? barVC.view.topAnchor
+            : host.safeAreaLayoutGuide.bottomAnchor;
+        CGFloat bottomOffset = (barVC && [barVC.view isDescendantOfView:host]) ? -8.0 : -72.0;
+
+        [NSLayoutConstraint activateConstraints:@[
+            [lbl.topAnchor constraintEqualToAnchor:pill.topAnchor constant:5.0],
+            [lbl.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor constant:-5.0],
+            [lbl.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:10.0],
+            [lbl.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:-10.0],
+            [pill.centerXAnchor constraintEqualToAnchor:host.centerXAnchor],
+            [pill.bottomAnchor constraintEqualToAnchor:bottomAnchor constant:bottomOffset],
+        ]];
+
+        [UIView animateWithDuration:0.15 animations:^{
+            pill.alpha = 1.0;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            [UIView animateWithDuration:0.25
+                                  delay:1.1
+                                options:UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                pill.alpha = 0.0;
+            } completion:^(BOOL done) {
+                (void)done;
+                [pill removeFromSuperview];
+            }];
+        }];
+    });
+}
+
+// MARK: - Native Editor Sheet (Performance & Engine)
 
 @interface KryptonSettingsVC : UIViewController
 @end
@@ -104,13 +169,15 @@ static __weak UIView *gActiveStudioHUD = nil;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Krypton Pro Studio";
-    self.view.backgroundColor = KRColorCanvas();
+    self.title = @"Performance & Engine";
+    self.view.backgroundColor = KRColorSurface();
 
-    self.navigationItem.rightBarButtonItem =
+    UIBarButtonItem *doneBtn =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                       target:self
                                                       action:@selector(onDone)];
+    doneBtn.tintColor = KRColorAccentMint();
+    self.navigationItem.rightBarButtonItem = doneBtn;
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -118,7 +185,7 @@ static __weak UIView *gActiveStudioHUD = nil;
 
     UIStackView *stack = [[UIStackView alloc] init];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 12.0;
+    stack.spacing = 14.0;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [scroll addSubview:stack];
 
@@ -131,26 +198,42 @@ static __weak UIView *gActiveStudioHUD = nil;
 
     _telemetryLabel = [[UILabel alloc] init];
     _telemetryLabel.numberOfLines = 0;
-    _telemetryLabel.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightMedium];
-    _telemetryLabel.textColor = [UIColor whiteColor];
-    [stack addArrangedSubview:[self wrapCard:_telemetryLabel]];
+    _telemetryLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _telemetryLabel.textColor = KRColorTextPrimary();
 
-    [stack addArrangedSubview:[self makeToggleRow:@"Pro Dark Studio Theme" key:@"uiOverhaulEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"ProMotion 120Hz DisplayLink" key:@"proMotionEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"Metal Zero-Copy IOSurface" key:@"metalZeroCopyEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"Compositor Autorelease Drain" key:@"autoreleaseDrainEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"Memory Pressure Guard" key:@"memoryGuardEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"macOS Keyboard & Scroll Zoom" key:@"macOSInputEnabled"]];
-    [stack addArrangedSubview:[self makeToggleRow:@"Show Studio HUD Bar" key:@"hudVisible"]];
+    UIView *telemetryCard = [self makeGroupedContainerWithViews:@[_telemetryLabel]];
+    [stack addArrangedSubview:telemetryCard];
+
+    NSArray<NSArray<NSString *> *> *rows = @[
+        @[@"120Hz ProMotion Display", @"proMotionEnabled"],
+        @[@"Metal Zero-Copy Compositor", @"metalZeroCopyEnabled"],
+        @[@"Compositor Frame Drain", @"autoreleaseDrainEnabled"],
+        @[@"Memory Pressure Guard", @"memoryGuardEnabled"],
+        @[@"Desktop Keyboard & Trackpad", @"macOSInputEnabled"],
+        @[@"Timeline Performance Readout", @"hudVisible"],
+    ];
+    NSMutableArray<UIView *> *rowViews = [NSMutableArray arrayWithCapacity:rows.count];
+    for (NSArray<NSString *> *entry in rows) {
+        [rowViews addObject:[self makeToggleRow:entry[0] key:entry[1]]];
+    }
+    [stack addArrangedSubview:[self makeGroupedContainerWithViews:rowViews]];
 
     UIButton *auditBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [auditBtn setTitle:@"Run Button & Control Audit" forState:UIControlStateNormal];
-    [auditBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    auditBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    auditBtn.backgroundColor = KRColorAccentBlue();
+    [auditBtn setTitle:@"Interface & Control Diagnostics" forState:UIControlStateNormal];
+    [auditBtn setTitleColor:KRColorAccentMint() forState:UIControlStateNormal];
+    auditBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+    auditBtn.backgroundColor = KRColorControl();
     auditBtn.layer.cornerRadius = 10.0;
+    if (@available(iOS 13.0, *)) {
+        auditBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    auditBtn.layer.borderWidth = 0.5;
+    auditBtn.layer.borderColor = KRColorBorder().CGColor;
     [auditBtn.heightAnchor constraintEqualToConstant:46.0].active = YES;
     [auditBtn addTarget:self action:@selector(onRunAudit) forControlEvents:UIControlEventTouchUpInside];
+    if (@available(iOS 13.4, *)) {
+        auditBtn.pointerInteractionEnabled = YES;
+    }
     [stack addArrangedSubview:auditBtn];
 
     [self refreshTelemetry];
@@ -178,20 +261,50 @@ static __weak UIView *gActiveStudioHUD = nil;
     _refreshTimer = nil;
 }
 
-- (UIView *)wrapCard:(UIView *)inner {
+- (UIView *)makeGroupedContainerWithViews:(NSArray<UIView *> *)views {
     UIView *card = [[UIView alloc] init];
     card.backgroundColor = KRColorPanel();
-    card.layer.cornerRadius = 12.0;
-    card.layer.borderWidth = 1.0;
+    card.layer.cornerRadius = 10.0;
+    if (@available(iOS 13.0, *)) {
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    card.layer.borderWidth = 0.5;
     card.layer.borderColor = KRColorBorder().CGColor;
-    inner.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:inner];
+    card.clipsToBounds = YES;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 0.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+
     [NSLayoutConstraint activateConstraints:@[
-        [inner.topAnchor constraintEqualToAnchor:card.topAnchor constant:12.0],
-        [inner.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12.0],
-        [inner.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14.0],
-        [inner.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14.0],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
     ]];
+
+    for (NSUInteger i = 0; i < views.count; ++i) {
+        UIView *item = views[i];
+        UIView *wrapper = [[UIView alloc] init];
+        item.translatesAutoresizingMaskIntoConstraints = NO;
+        [wrapper addSubview:item];
+        [NSLayoutConstraint activateConstraints:@[
+            [item.topAnchor constraintEqualToAnchor:wrapper.topAnchor constant:11.0],
+            [item.bottomAnchor constraintEqualToAnchor:wrapper.bottomAnchor constant:-11.0],
+            [item.leadingAnchor constraintEqualToAnchor:wrapper.leadingAnchor constant:14.0],
+            [item.trailingAnchor constraintEqualToAnchor:wrapper.trailingAnchor constant:-14.0],
+        ]];
+        [stack addArrangedSubview:wrapper];
+
+        if (i + 1 < views.count) {
+            UIView *sep = [[UIView alloc] init];
+            sep.backgroundColor = KRColorBorder();
+            [sep.heightAnchor constraintEqualToConstant:0.5].active = YES;
+            [stack addArrangedSubview:sep];
+        }
+    }
     return card;
 }
 
@@ -203,18 +316,18 @@ static __weak UIView *gActiveStudioHUD = nil;
 
     UILabel *lbl = [[UILabel alloc] init];
     lbl.text = title;
-    lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+    lbl.textColor = KRColorTextPrimary();
+    lbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
 
     UISwitch *sw = [[UISwitch alloc] init];
-    sw.onTintColor = KRColorAccentViolet();
+    sw.onTintColor = KRColorAccentMint();
     sw.on = [[KryptonSettings.shared valueForKey:propKey] boolValue];
     objc_setAssociatedObject(sw, "propKey", propKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
     [sw addTarget:self action:@selector(onToggleChanged:) forControlEvents:UIControlEventValueChanged];
 
     [row addArrangedSubview:lbl];
     [row addArrangedSubview:sw];
-    return [self wrapCard:row];
+    return row;
 }
 
 - (void)onToggleChanged:(UISwitch *)sender {
@@ -231,7 +344,7 @@ static __weak UIView *gActiveStudioHUD = nil;
     KryptonTelemetry::shared().refreshMemoryFootprint();
     KryptonTelemetrySnapshot s = KryptonTelemetry::shared().snapshot();
     _telemetryLabel.text = [NSString stringWithFormat:
-        @"Target: Alight Motion %@ (%@)\nFPS: %.1f Hz | Compositor: %.2f ms (avg %.2f ms)\nFrames: %llu | RAM: %.1f MB",
+        @"Alight Motion %@ (%@)\nDisplay: %.1f FPS  |  Compositor: %.2f ms (avg %.2f ms)\nFrames: %llu  |  Memory: %.1f MB",
         kKryptonTargetVersion,
         kKryptonTargetBuild,
         s.fps,
@@ -242,14 +355,14 @@ static __weak UIView *gActiveStudioHUD = nil;
 }
 
 - (void)onRunAudit {
-    NSDictionary *rep = [KryptonControlAuditor runAuditInWindow:KRFindKeyWindow()];
+    NSDictionary *rep = KRRunControlAuditInKeyWindow();
     NSString *msg = [NSString stringWithFormat:
-        @"Visible UIControls: %@\nWired with Target+Action: %@\nUnwired: %@\nUndersized (<32pt): %@\n\nSaved to Documents/KryptonAudit.json",
+        @"Visible Controls: %@\nWired: %@\nUnwired: %@\nUndersized (<32pt): %@\n\nSaved to Documents/KryptonAudit.json",
         rep[@"totalVisibleControls"],
         rep[@"wiredControls"],
         rep[@"unwiredControls"],
         rep[@"undersizedControls"]];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Control Audit Complete"
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Diagnostics Complete"
                                                                    message:msg
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
@@ -262,97 +375,186 @@ static __weak UIView *gActiveStudioHUD = nil;
 
 @end
 
-// MARK: - Studio HUD Bar
+// MARK: - Native PreviewControlBarVC Keyframe & Curve Integration
 
-@interface KryptonStudioHUDView : UIView
-- (void)updateTelemetry;
+@interface KryptonPreviewBarBridge : NSObject
+@property (nonatomic, strong) UIButton *keyframeButton;
+@property (nonatomic, strong) UIButton *curveButton;
 @end
 
-@implementation KryptonStudioHUDView {
-    UILabel *_pillLabel;
-    UIStackView *_toolbarStack;
-    BOOL _collapsed;
+@implementation KryptonPreviewBarBridge
+
+- (void)onTapKeyframe:(UIButton *)sender {
+    id side = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC")
+           ?: KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion17CompactSideToolVC");
+    if (!KRInvokeAction(side, NSSelectorFromString(@"onTapAddKey:"), sender)) {
+        KRShowEditorHintToast(@"Select a layer to edit keyframes");
+    }
+}
+
+- (void)onTapCurve:(UIButton *)sender {
+    id side = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC")
+           ?: KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion17CompactSideToolVC");
+    if (!KRInvokeAction(side, NSSelectorFromString(@"onTapCurve:"), sender)) {
+        KRShowEditorHintToast(@"Select a layer to edit keyframes");
+    }
+}
+
+@end
+
+static UIButton *KRMakeNativePreviewBarButton(UIImage *icon, UIColor *tint, id target, SEL action, NSString *a11yLabel) {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.tintColor = tint ?: KRColorIconMuted();
+    [btn setImage:icon forState:UIControlStateNormal];
+    btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    btn.adjustsImageWhenHighlighted = YES;
+    btn.adjustsImageWhenDisabled = YES;
+    btn.accessibilityLabel = a11yLabel;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    btn.contentEdgeInsets = UIEdgeInsetsMake(7.0, 7.0, 7.0, 7.0);
+#pragma clang diagnostic pop
+    if (@available(iOS 13.4, *)) {
+        btn.pointerInteractionEnabled = YES;
+    }
+    [btn addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+
+    NSLayoutConstraint *wExact = [btn.widthAnchor constraintEqualToConstant:36.0];
+    wExact.priority = 999;
+    NSLayoutConstraint *wMin = [btn.widthAnchor constraintGreaterThanOrEqualToConstant:28.0];
+    wMin.priority = UILayoutPriorityRequired;
+    NSLayoutConstraint *hExact = [btn.heightAnchor constraintEqualToConstant:36.0];
+    hExact.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[wExact, wMin, hExact]];
+    return btn;
+}
+
+static void KREnsurePreviewControlBarButtons(UIViewController *vc) {
+    if (!vc) {
+        return;
+    }
+    UIView *stackObj = KRGetObjectProperty(vc, @"stackView");
+    if (![stackObj isKindOfClass:[UIStackView class]]) {
+        return;
+    }
+    UIStackView *stackView = (UIStackView *)stackObj;
+    UIView *undoObj = KRGetObjectProperty(vc, @"undoButton");
+    UIButton *undoBtn = [undoObj isKindOfClass:[UIButton class]] ? (UIButton *)undoObj : nil;
+
+    KryptonPreviewBarBridge *bridge = objc_getAssociatedObject(vc, kKRPreviewBarControlsKey);
+    if (!bridge) {
+        bridge = [[KryptonPreviewBarBridge alloc] init];
+        UIColor *nativeTint = undoBtn.tintColor ?: KRColorIconMuted();
+
+        UIImage *keyIcon = KRNativeIconNamed(@[@"ic_keyframe", @"keyframe", @"ic_keyframe_sign"], @"diamond");
+        UIImage *curveIcon = KRNativeIconNamed(@[@"curve"], @"point.topleft.down.curvedto.point.bottomright.up");
+
+        bridge.keyframeButton = KRMakeNativePreviewBarButton(keyIcon, nativeTint, bridge, @selector(onTapKeyframe:), @"Add Keyframe");
+        bridge.curveButton = KRMakeNativePreviewBarButton(curveIcon, nativeTint, bridge, @selector(onTapCurve:), @"Easing Curve");
+
+        [stackView addArrangedSubview:bridge.keyframeButton];
+        [stackView addArrangedSubview:bridge.curveButton];
+        objc_setAssociatedObject(vc, kKRPreviewBarControlsKey, bridge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    BOOL shouldHide = NO;
+    if (@available(iOS 13.0, *)) {
+        shouldHide = (vc.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassRegular);
+    }
+    if (undoBtn && undoBtn.isHidden) {
+        shouldHide = YES;
+    }
+    bridge.keyframeButton.hidden = shouldHide;
+    bridge.curveButton.hidden = shouldHide;
+}
+
+// MARK: - Native Timeline Ruler Controls (Zoom Pair + Telemetry Pill)
+
+@interface KryptonTimelineTelemetryPill : UIControl
+- (void)updateForAvailableWidth:(CGFloat)availWidth;
+@end
+
+@implementation KryptonTimelineTelemetryPill {
+    UIView *_dotView;
+    UILabel *_textLabel;
     NSTimer *_timer;
+    BOOL _showFrameMs;
+    CGFloat _lastAvailWidth;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [KRColorPanel() colorWithAlphaComponent:0.94];
-        self.layer.cornerRadius = 14.0;
-        self.layer.borderWidth = 1.0;
-        self.layer.borderColor = KRColorBorder().CGColor;
-        self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = 0.45;
-        self.layer.shadowRadius = 10.0;
-        self.layer.shadowOffset = CGSizeMake(0, 4);
+        _lastAvailWidth = 140.0;
+        self.backgroundColor = KRColorControl();
+        self.layer.cornerRadius = 6.0;
+        if (@available(iOS 13.0, *)) {
+            self.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        if (@available(iOS 13.4, *)) {
+            [self addInteraction:[[UIPointerInteraction alloc] init]];
+        }
 
-        UIStackView *outer = [[UIStackView alloc] init];
-        outer.axis = UILayoutConstraintAxisVertical;
-        outer.spacing = 6.0;
-        outer.translatesAutoresizingMaskIntoConstraints = NO;
-        [self addSubview:outer];
+        UIStackView *row = [[UIStackView alloc] init];
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.alignment = UIStackViewAlignmentCenter;
+        row.spacing = 5.0;
+        row.userInteractionEnabled = NO;
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:row];
 
+        _dotView = [[UIView alloc] init];
+        _dotView.backgroundColor = KRColorAccentMint();
+        _dotView.layer.cornerRadius = 2.5;
+        _dotView.userInteractionEnabled = NO;
+        _dotView.translatesAutoresizingMaskIntoConstraints = NO;
         [NSLayoutConstraint activateConstraints:@[
-            [outer.topAnchor constraintEqualToAnchor:self.topAnchor constant:6.0],
-            [outer.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-6.0],
-            [outer.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8.0],
-            [outer.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8.0],
+            [_dotView.widthAnchor constraintEqualToConstant:5.0],
+            [_dotView.heightAnchor constraintEqualToConstant:5.0],
         ]];
 
-        // Header row: collapse pill + settings button
-        UIStackView *hdr = [[UIStackView alloc] init];
-        hdr.axis = UILayoutConstraintAxisHorizontal;
-        hdr.spacing = 8.0;
-        hdr.alignment = UIStackViewAlignmentCenter;
+        _textLabel = [[UILabel alloc] init];
+        _textLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _textLabel.textColor = [UIColor colorWithRed:0xD5 / 255.0 green:0xD8 / 255.0 blue:0xE2 / 255.0 alpha:1.0];
+        _textLabel.text = @"120 FPS";
+        _textLabel.userInteractionEnabled = NO;
 
-        _pillLabel = [[UILabel alloc] init];
-        _pillLabel.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
-        _pillLabel.textColor = KRColorAccentBlue();
-        _pillLabel.text = @"KR 120Hz | -- MB";
-        _pillLabel.userInteractionEnabled = YES;
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onToggleCollapse)];
-        [_pillLabel addGestureRecognizer:tap];
+        [row addArrangedSubview:_dotView];
+        [row addArrangedSubview:_textLabel];
 
-        UIButton *gearBtn = [self makeActionButton:@"Krypton" selector:@selector(onOpenSettings) target:self accent:YES];
-        [hdr addArrangedSubview:_pillLabel];
-        [hdr addArrangedSubview:gearBtn];
-        [outer addArrangedSubview:hdr];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.heightAnchor constraintEqualToConstant:22.5],
+            [row.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+            [row.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:7.0],
+            [row.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-7.0],
+        ]];
 
-        // Action bar wired to verified native Alight Motion selectors
-        _toolbarStack = [[UIStackView alloc] init];
-        _toolbarStack.axis = UILayoutConstraintAxisHorizontal;
-        _toolbarStack.spacing = 4.0;
-        _toolbarStack.distribution = UIStackViewDistributionFillProportionally;
+        [self addTarget:self action:@selector(onTapPill) forControlEvents:UIControlEventTouchUpInside];
 
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Undo" actionName:@"undo"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Redo" actionName:@"redo"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"<F" actionName:@"prev"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Play" actionName:@"play"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"F>" actionName:@"next"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Z-" actionName:@"zout"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Z+" actionName:@"zin"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Key" actionName:@"key"]];
-        [_toolbarStack addArrangedSubview:[self makeNativeBtn:@"Curve" actionName:@"curve"]];
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPressPill:)];
+        lp.minimumPressDuration = 0.35;
+        [self addGestureRecognizer:lp];
 
-        [outer addArrangedSubview:_toolbarStack];
-
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onDragHUD:)];
-        [self addGestureRecognizer:pan];
-
-        KryptonStudioHUDView * __weak weakSelf = self;
+        KryptonTimelineTelemetryPill * __weak weakSelf = self;
         _timer = [NSTimer scheduledTimerWithTimeInterval:0.75
                                                  repeats:YES
                                                    block:^(NSTimer * _Nonnull timer) {
-            KryptonStudioHUDView *strongSelf = weakSelf;
+            KryptonTimelineTelemetryPill *strongSelf = weakSelf;
             if (!strongSelf) {
                 [timer invalidate];
                 return;
             }
-            [strongSelf updateTelemetry];
+            [strongSelf updateForAvailableWidth:strongSelf->_lastAvailWidth];
         }];
     }
     return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.alpha = highlighted ? 0.72 : 1.0;
 }
 
 - (void)willMoveToSuperview:(UIView *)newSuperview {
@@ -368,114 +570,180 @@ static __weak UIView *gActiveStudioHUD = nil;
     _timer = nil;
 }
 
-- (UIButton *)makeActionButton:(NSString *)title selector:(SEL)sel target:(id)target accent:(BOOL)accent {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
-    btn.backgroundColor = accent ? KRColorAccentViolet() : KRColorControl();
-    btn.layer.cornerRadius = 7.0;
-    btn.layer.borderWidth = 0.5;
-    btn.layer.borderColor = KRColorBorder().CGColor;
-    btn.contentEdgeInsets = UIEdgeInsetsMake(5.0, 7.0, 5.0, 7.0);
-    [btn addTarget:target action:sel forControlEvents:UIControlEventTouchUpInside];
-    if (@available(iOS 13.4, *)) {
-        btn.pointerInteractionEnabled = YES;
-    }
-    return btn;
-}
-
-- (UIButton *)makeNativeBtn:(NSString *)title actionName:(NSString *)actionName {
-    UIButton *btn = [self makeActionButton:title selector:@selector(onNativeButton:) target:self accent:NO];
-    objc_setAssociatedObject(btn, "krAction", actionName, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    return btn;
-}
-
-- (void)onNativeButton:(UIButton *)sender {
-    NSString *act = objc_getAssociatedObject(sender, "krAction");
-    if ([act isEqualToString:@"undo"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC")
-                 ?: KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapUndo:"), sender);
-    } else if ([act isEqualToString:@"redo"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC")
-                 ?: KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapRedo:"), sender);
-    } else if ([act isEqualToString:@"play"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapPlay:"), sender);
-    } else if ([act isEqualToString:@"prev"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapMovePrev:"), sender);
-    } else if ([act isEqualToString:@"next"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapMoveNext:"), sender);
-    } else if ([act isEqualToString:@"zout"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion22TimelineViewController");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapZoomOut:"), sender);
-    } else if ([act isEqualToString:@"zin"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion22TimelineViewController");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapZoomIn:"), sender);
-    } else if ([act isEqualToString:@"key"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapAddKey:"), sender);
-    } else if ([act isEqualToString:@"curve"]) {
-        id target = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
-        KRInvokeAction(target, NSSelectorFromString(@"onTapCurve:"), sender);
-    }
-}
-
-- (void)onToggleCollapse {
-    _collapsed = !_collapsed;
-    [UIView animateWithDuration:0.18 animations:^{
-        self->_toolbarStack.hidden = self->_collapsed;
-        [self layoutIfNeeded];
-    }];
-}
-
-- (void)onDragHUD:(UIPanGestureRecognizer *)pan {
-    if (!self.superview) {
-        return;
-    }
-    CGPoint delta = [pan translationInView:self.superview];
-    [pan setTranslation:CGPointZero inView:self.superview];
-    CGPoint next = CGPointMake(self.center.x + delta.x, self.center.y + delta.y);
-    CGRect bounds = self.superview.bounds;
-    next.x = MAX(self.bounds.size.width * 0.5 + 4.0, MIN(bounds.size.width - self.bounds.size.width * 0.5 - 4.0, next.x));
-    next.y = MAX(self.bounds.size.height * 0.5 + 28.0, MIN(bounds.size.height - self.bounds.size.height * 0.5 - 12.0, next.y));
-    self.center = next;
-}
-
-- (void)onOpenSettings {
+- (void)onTapPill {
     KRPresentKryptonSettingsModal();
 }
 
-- (void)updateTelemetry {
+- (void)onLongPressPill:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        _showFrameMs = !_showFrameMs;
+        [self updateForAvailableWidth:_lastAvailWidth];
+    }
+}
+
+- (void)updateForAvailableWidth:(CGFloat)availWidth {
+    _lastAvailWidth = availWidth;
+    if (!KryptonSettings.shared.hudVisible || availWidth < 54.0) {
+        self.hidden = YES;
+        return;
+    }
+    self.hidden = NO;
+
     KryptonTelemetrySnapshot s = KryptonTelemetry::shared().snapshot();
-    _pillLabel.text = [NSString stringWithFormat:@"KR %.0fHz | %.1fms | %.0fMB",
-                       s.fps, s.lastFrameMs, s.physFootprintMB];
+    BOOL healthy = (s.lastFrameMs <= 22.0);
+    _dotView.backgroundColor = healthy
+        ? KRColorAccentMint()
+        : [UIColor colorWithRed:0xF5 / 255.0 green:0xA6 / 255.0 blue:0x23 / 255.0 alpha:1.0];
+
+    double fpsDisplay = (s.fps > 1.0) ? s.fps : 0.0;
+    if (availWidth >= 112.0) {
+        if (_showFrameMs) {
+            _textLabel.text = [NSString stringWithFormat:@"%.0f FPS · %.1fms", fpsDisplay, s.lastFrameMs];
+        } else {
+            _textLabel.text = [NSString stringWithFormat:@"%.0f FPS · %.0f MB", fpsDisplay, s.physFootprintMB];
+        }
+    } else {
+        _textLabel.text = [NSString stringWithFormat:@"%.0f FPS", fpsDisplay];
+    }
 }
 
 @end
 
-// MARK: - View Controller & View Theme Hooks
+@interface KryptonTimelineRulerControls : NSObject
+@property (nonatomic, weak) UIViewController *timelineVC;
+@property (nonatomic, strong) UIStackView *zoomStack;
+@property (nonatomic, strong) NSLayoutConstraint *zoomLeadingConstraint;
+@property (nonatomic, strong) KryptonTimelineTelemetryPill *telemetryPill;
+@end
 
-static void KRApplyStudioThemeToView(UIView *view, BOOL isCanvasRoot) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !view) {
-        return;
-    }
-    if (objc_getAssociatedObject(view, kKryptonThemedKey)) {
-        return;
-    }
-    objc_setAssociatedObject(view, kKryptonThemedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+@implementation KryptonTimelineRulerControls
 
-    if (isCanvasRoot) {
-        view.backgroundColor = KRColorCanvas();
-    } else if (view.backgroundColor && !CGColorEqualToColor(view.backgroundColor.CGColor, [UIColor clearColor].CGColor)) {
-        view.backgroundColor = KRColorPanel();
-    }
-    view.tintColor = KRColorAccentBlue();
+- (void)onTapZoomOut:(UIButton *)sender {
+    KRInvokeAction(self.timelineVC, NSSelectorFromString(@"onTapZoomOut:"), sender);
 }
+
+- (void)onTapZoomIn:(UIButton *)sender {
+    KRInvokeAction(self.timelineVC, NSSelectorFromString(@"onTapZoomIn:"), sender);
+}
+
+@end
+
+static BOOL KRIsViewVisibleInAncestor(UIView *view, UIView *ancestor) {
+    UIView *cur = view;
+    while (cur) {
+        if (cur.isHidden || cur.alpha <= 0.01) {
+            return NO;
+        }
+        if (cur == ancestor) {
+            return YES;
+        }
+        cur = cur.superview;
+    }
+    return NO;
+}
+
+static UIButton *KRMakeTimelineZoomButton(UIImage *icon, id target, SEL action, NSString *a11yLabel) {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.tintColor = KRColorIconMuted();
+    [btn setImage:icon forState:UIControlStateNormal];
+    btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    btn.adjustsImageWhenHighlighted = YES;
+    btn.accessibilityLabel = a11yLabel;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    btn.contentEdgeInsets = UIEdgeInsetsMake(3.0, 5.0, 3.0, 5.0);
+#pragma clang diagnostic pop
+    if (@available(iOS 13.4, *)) {
+        btn.pointerInteractionEnabled = YES;
+    }
+    [btn addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    [NSLayoutConstraint activateConstraints:@[
+        [btn.widthAnchor constraintEqualToConstant:28.0],
+        [btn.heightAnchor constraintEqualToConstant:24.0],
+    ]];
+    return btn;
+}
+
+static void KREnsureTimelineRulerControls(UIViewController *vc) {
+    if (!vc || !vc.view) {
+        return;
+    }
+
+    UIView *playheadObj = KRGetObjectProperty(vc, @"playheadLabel");
+    UIView *playheadLabel = ([playheadObj isKindOfClass:[UIView class]] && [playheadObj isDescendantOfView:vc.view])
+        ? playheadObj
+        : nil;
+
+    KryptonTimelineRulerControls *controls = objc_getAssociatedObject(vc, kKRTimelineRulerControlsKey);
+    if (!controls) {
+        controls = [[KryptonTimelineRulerControls alloc] init];
+        controls.timelineVC = vc;
+
+        UIStackView *zoomStack = [[UIStackView alloc] init];
+        zoomStack.axis = UILayoutConstraintAxisHorizontal;
+        zoomStack.spacing = 2.0;
+        zoomStack.alignment = UIStackViewAlignmentCenter;
+        zoomStack.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIImage *zOutIcon = KRNativeIconNamed(@[@"ic_timeline_zoom_out", @"ic_viewmode_zoom_out"], @"minus.magnifyingglass");
+        UIImage *zInIcon = KRNativeIconNamed(@[@"ic_timeline_zoom_in", @"ic_viewmode_zoom_in"], @"plus.magnifyingglass");
+
+        [zoomStack addArrangedSubview:KRMakeTimelineZoomButton(zOutIcon, controls, @selector(onTapZoomOut:), @"Zoom Out Timeline")];
+        [zoomStack addArrangedSubview:KRMakeTimelineZoomButton(zInIcon, controls, @selector(onTapZoomIn:), @"Zoom In Timeline")];
+
+        KryptonTimelineTelemetryPill *pill = [[KryptonTimelineTelemetryPill alloc] initWithFrame:CGRectZero];
+        pill.translatesAutoresizingMaskIntoConstraints = NO;
+
+        [vc.view addSubview:zoomStack];
+        [vc.view addSubview:pill];
+
+        NSLayoutConstraint *leadingConst = [zoomStack.leadingAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.leadingAnchor constant:8.0];
+        NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
+            leadingConst,
+            [pill.trailingAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.trailingAnchor constant:-8.0],
+        ]];
+
+        if (playheadLabel) {
+            [constraints addObject:[zoomStack.centerYAnchor constraintEqualToAnchor:playheadLabel.centerYAnchor]];
+            [constraints addObject:[pill.centerYAnchor constraintEqualToAnchor:playheadLabel.centerYAnchor]];
+            NSLayoutConstraint *minGap = [pill.leadingAnchor constraintGreaterThanOrEqualToAnchor:playheadLabel.trailingAnchor constant:8.0];
+            minGap.priority = 999;
+            [constraints addObject:minGap];
+        } else {
+            [constraints addObject:[zoomStack.centerYAnchor constraintEqualToAnchor:vc.view.topAnchor constant:26.5]];
+            [constraints addObject:[pill.centerYAnchor constraintEqualToAnchor:vc.view.topAnchor constant:26.5]];
+        }
+
+        [NSLayoutConstraint activateConstraints:constraints];
+
+        controls.zoomStack = zoomStack;
+        controls.zoomLeadingConstraint = leadingConst;
+        controls.telemetryPill = pill;
+        gActiveTelemetryPill = pill;
+        objc_setAssociatedObject(vc, kKRTimelineRulerControlsKey, controls, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIView *selObj = KRGetObjectProperty(vc, @"selectAllButtonn");
+    CGFloat leading = 8.0;
+    if ([selObj isKindOfClass:[UIView class]] && KRIsViewVisibleInAncestor(selObj, vc.view)) {
+        CGRect converted = [selObj convertRect:selObj.bounds toView:vc.view];
+        leading = MAX(8.0, CGRectGetMaxX(converted) + 6.0);
+    }
+    controls.zoomLeadingConstraint.constant = leading;
+
+    if (playheadLabel) {
+        CGRect phFrame = [playheadLabel convertRect:playheadLabel.bounds toView:vc.view];
+        controls.zoomStack.hidden = (phFrame.origin.x - leading < 62.0);
+        CGFloat availRight = vc.view.bounds.size.width - CGRectGetMaxX(phFrame) - 16.0;
+        [controls.telemetryPill updateForAvailableWidth:availRight];
+    } else {
+        controls.zoomStack.hidden = NO;
+        [controls.telemetryPill updateForAvailableWidth:vc.view.bounds.size.width * 0.4];
+    }
+}
+
+// MARK: - Public API & Hook Installation
 
 void KRPresentKryptonSettingsModal(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -489,10 +757,17 @@ void KRPresentKryptonSettingsModal(void) {
         }
         KryptonSettingsVC *vc = [[KryptonSettingsVC alloc] init];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-        nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-        nav.navigationBar.barTintColor = KRColorSurface();
-        nav.navigationBar.tintColor = KRColorAccentBlue();
-        nav.navigationBar.titleTextAttributes = @{NSForegroundColorAttributeName: KRColorTextPrimary()};
+        if (@available(iOS 13.0, *)) {
+            nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+            UINavigationBarAppearance *app = [[UINavigationBarAppearance alloc] init];
+            [app configureWithOpaqueBackground];
+            app.backgroundColor = KRColorSurface();
+            app.shadowColor = KRColorBorder();
+            app.titleTextAttributes = @{NSForegroundColorAttributeName: KRColorTextPrimary()};
+            nav.navigationBar.standardAppearance = app;
+            nav.navigationBar.scrollEdgeAppearance = app;
+        }
+        nav.navigationBar.tintColor = KRColorAccentMint();
         nav.modalPresentationStyle = UIModalPresentationPageSheet;
         [top presentViewController:nav animated:YES completion:nil];
     });
@@ -500,8 +775,13 @@ void KRPresentKryptonSettingsModal(void) {
 
 void KRToggleStudioHUDVisibility(BOOL visible) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (gActiveStudioHUD) {
-            gActiveStudioHUD.hidden = !visible;
+        UIView *pill = gActiveTelemetryPill;
+        if ([pill isKindOfClass:[KryptonTimelineTelemetryPill class]]) {
+            if (!visible) {
+                pill.hidden = YES;
+            } else {
+                [(KryptonTimelineTelemetryPill *)pill updateForAvailableWidth:140.0];
+            }
         }
     });
 }
@@ -509,78 +789,54 @@ void KRToggleStudioHUDVisibility(BOOL visible) {
 void KRInstallThemeAndUIHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Class projectEditVC = NSClassFromString(@"_TtC12AlightMotion13ProjectEditVC");
-        if (projectEditVC) {
-            KRHookVoidAfter(projectEditVC, @selector(viewDidLoad), ^(id selfObj) {
-                if (![selfObj isKindOfClass:[UIViewController class]]) {
-                    return;
+        Class previewBarVC = NSClassFromString(@"_TtC12AlightMotion19PreviewControlBarVC");
+        if (previewBarVC) {
+            KRHookVoidAfter(previewBarVC, @selector(viewDidLoad), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIViewController class]]) {
+                    KREnsurePreviewControlBarButtons((UIViewController *)selfObj);
                 }
-                UIViewController *vc = (UIViewController *)selfObj;
-                KRApplyStudioThemeToView(vc.view, YES);
+            });
+            KRHookVoidAfter(previewBarVC, @selector(viewDidLayoutSubviews), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIViewController class]]) {
+                    KREnsurePreviewControlBarButtons((UIViewController *)selfObj);
+                }
+            });
+            SEL transSel = @selector(viewWillTransitionToSize:withTransitionCoordinator:);
+            KRHookInstanceMethod(previewBarVC, transSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^(id selfObj, CGSize size, id<UIViewControllerTransitionCoordinator> coordinator) {
+                    IMP orig = *origSlot;
+                    if (orig) {
+                        ((void (*)(id, SEL, CGSize, id<UIViewControllerTransitionCoordinator>))orig)(selfObj, transSel, size, coordinator);
+                    }
+                    if ([selfObj isKindOfClass:[UIViewController class]]) {
+                        UIViewController *vc = (UIViewController *)selfObj;
+                        if (coordinator) {
+                            [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                (void)ctx;
+                                KREnsurePreviewControlBarButtons(vc);
+                            } completion:nil];
+                        } else {
+                            KREnsurePreviewControlBarButtons(vc);
+                        }
+                    }
+                });
+            });
+        }
 
-                if (!objc_getAssociatedObject(vc, kKryptonHUDTagKey)) {
-                    KryptonStudioHUDView *hud = [[KryptonStudioHUDView alloc] initWithFrame:CGRectZero];
-                    hud.translatesAutoresizingMaskIntoConstraints = NO;
-                    hud.hidden = !KryptonSettings.shared.hudVisible;
-                    [vc.view addSubview:hud];
-                    [NSLayoutConstraint activateConstraints:@[
-                        [hud.topAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.topAnchor constant:8.0],
-                        [hud.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
-                    ]];
-                    objc_setAssociatedObject(vc, kKryptonHUDTagKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    gActiveStudioHUD = hud;
+        Class timelineVC = NSClassFromString(@"_TtC12AlightMotion22TimelineViewController");
+        if (timelineVC) {
+            KRHookVoidAfter(timelineVC, @selector(viewDidLoad), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIViewController class]]) {
+                    KREnsureTimelineRulerControls((UIViewController *)selfObj);
+                }
+            });
+            KRHookVoidAfter(timelineVC, @selector(viewDidLayoutSubviews), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIViewController class]]) {
+                    KREnsureTimelineRulerControls((UIViewController *)selfObj);
                 }
             });
         }
 
-        NSArray<NSString *> *themedVCs = @[
-            @"_TtC12AlightMotion22TimelineViewController",
-            @"_TtC12AlightMotion18EditingInspectorVC",
-            @"_TtC12AlightMotion14EditingPanelVC",
-            @"_TtC12AlightMotion14EditingPanelNC",
-            @"_TtC12AlightMotion17EditEasingPanelVC",
-            @"_TtC12AlightMotion14EffectsPanelVC",
-            @"_TtC12AlightMotion14EffectPickerVC",
-            @"_TtC12AlightMotion23MoveAndTransformPanelVC",
-            @"_TtC12AlightMotion19BlendOpacityPanelVC",
-            @"_TtC12AlightMotion16ColorFillPanelVC",
-            @"_TtC12AlightMotion19BorderShadowPanelVC",
-            @"_TtC12AlightMotion17EditCameraPanelVC",
-            @"_TtC12AlightMotion15EditTextPanelVC",
-            @"_TtC12AlightMotion16EditPointPanelVC",
-            @"_TtC12AlightMotion8ExportVC",
-            @"_TtC12AlightMotion15ExportPreviewVC",
-        ];
-        for (NSString *name in themedVCs) {
-            Class c = NSClassFromString(name);
-            if (c) {
-                KRHookVoidAfter(c, @selector(viewDidLoad), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIViewController class]]) {
-                        KRApplyStudioThemeToView(((UIViewController *)selfObj).view, NO);
-                    }
-                });
-            }
-        }
-
-        NSArray<NSString *> *themedViews = @[
-            @"_TtC12AlightMotion12TimelineView",
-            @"_TtC12AlightMotion18TimelineHeaderView",
-            @"_TtC12AlightMotion16TimelineLaneView",
-        ];
-        for (NSString *name in themedViews) {
-            Class c = NSClassFromString(name);
-            if (c) {
-                KRHookVoidAfter(c, @selector(didMoveToWindow), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIView class]]) {
-                        UIView *v = (UIView *)selfObj;
-                        if (v.window) {
-                            KRApplyStudioThemeToView(v, NO);
-                        }
-                    }
-                });
-            }
-        }
-
-        os_log(KRLog(), "ThemeAndUI hooks installed");
+        os_log(KRLog(), "Native ThemeAndUI hooks installed");
     });
 }

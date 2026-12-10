@@ -6,6 +6,7 @@
 #include <objc/runtime.h>
 
 static const void *kKryptonScrollZoomKey = &kKryptonScrollZoomKey;
+static const void *kKryptonHandledPressEventKey = &kKryptonHandledPressEventKey;
 
 static BOOL KRIsTextInputActive(void) {
     UIWindow *win = KRFindKeyWindow();
@@ -25,6 +26,11 @@ static BOOL KRIsTextInputActive(void) {
     return NO;
 }
 
+static id KRFindActiveSideToolVC(void) {
+    return KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC")
+        ?: KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion17CompactSideToolVC");
+}
+
 static BOOL KRHandleDesktopKey(UIKey *key) {
     if (!key) {
         return NO;
@@ -35,18 +41,24 @@ static BOOL KRHandleDesktopKey(UIKey *key) {
     NSString *chars = key.charactersIgnoringModifiers.lowercaseString;
 
     if (hasCmd && [chars isEqualToString:@"z"]) {
-        id bar = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC");
-        if (!bar) {
-            bar = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
-        }
+        id bar = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion19PreviewControlBarVC")
+              ?: KRFindActiveSideToolVC();
         SEL sel = hasShift ? NSSelectorFromString(@"onTapRedo:") : NSSelectorFromString(@"onTapUndo:");
         return KRInvokeAction(bar, sel, nil);
     }
 
-    if (hasCmd && hasShift && [chars isEqualToString:@"k"]) {
+    if (hasCmd && hasShift && ([chars isEqualToString:@"k"] || [chars isEqualToString:@"p"])) {
         KryptonSettings.shared.hudVisible = !KryptonSettings.shared.hudVisible;
         KRToggleStudioHUDVisibility(KryptonSettings.shared.hudVisible);
         return YES;
+    }
+
+    if (hasCmd && !hasShift && [chars isEqualToString:@","]) {
+        if (KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion13ProjectEditVC")) {
+            KRPresentKryptonSettingsModal();
+            return YES;
+        }
+        return NO;
     }
 
     if (!hasCmd && [chars isEqualToString:@" "]) {
@@ -74,11 +86,41 @@ static BOOL KRHandleDesktopKey(UIKey *key) {
         return KRInvokeAction(tl, NSSelectorFromString(@"onTapZoomOut:"), nil);
     }
 
-    if (!hasCmd && [chars isEqualToString:@"k"]) {
-        id side = KRFindActiveViewControllerOfClassName(@"_TtC12AlightMotion10SideToolVC");
+    if (!hasCmd && hasShift && [chars isEqualToString:@"k"]) {
+        id side = KRFindActiveSideToolVC();
+        return KRInvokeAction(side, NSSelectorFromString(@"onTapCurve:"), nil);
+    }
+
+    if (!hasCmd && !hasShift && [chars isEqualToString:@"k"]) {
+        id side = KRFindActiveSideToolVC();
         return KRInvokeAction(side, NSSelectorFromString(@"onTapAddKey:"), nil);
     }
 
+    if (!hasCmd && !hasShift && [chars isEqualToString:@"c"]) {
+        id side = KRFindActiveSideToolVC();
+        return KRInvokeAction(side, NSSelectorFromString(@"onTapCurve:"), nil);
+    }
+
+    return NO;
+}
+
+static BOOL KRProcessPressesEvent(NSSet<UIPress *> *presses, UIPressesEvent *event) {
+    if (!KryptonSettings.shared.macOSInputEnabled || KRIsTextInputActive()) {
+        return NO;
+    }
+    if (event && objc_getAssociatedObject(event, kKryptonHandledPressEventKey)) {
+        return YES;
+    }
+    for (UIPress *press in presses) {
+        if (@available(iOS 13.4, *)) {
+            if (press.key && KRHandleDesktopKey(press.key)) {
+                if (event) {
+                    objc_setAssociatedObject(event, kKryptonHandledPressEventKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                return YES;
+            }
+        }
+    }
     return NO;
 }
 
@@ -131,19 +173,29 @@ static void KRAttachScrollZoomToView(UIView *view) {
 void KRInstallMacOSCompatHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        SEL pressesSel = @selector(pressesBegan:withEvent:);
+
+        Class projectEditVC = NSClassFromString(@"_TtC12AlightMotion13ProjectEditVC");
+        if (projectEditVC) {
+            KRHookInstanceMethod(projectEditVC, pressesSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^(id selfObj, NSSet<UIPress *> *presses, UIPressesEvent *event) {
+                    if (KRProcessPressesEvent(presses, event)) {
+                        return;
+                    }
+                    IMP orig = *origSlot;
+                    if (orig) {
+                        ((void (*)(id, SEL, NSSet<UIPress *> *, UIPressesEvent *))orig)(selfObj, pressesSel, presses, event);
+                    }
+                });
+            });
+        }
+
         Class appDelegate = NSClassFromString(@"_TtC12AlightMotion11AppDelegate");
         if (appDelegate) {
-            SEL pressesSel = @selector(pressesBegan:withEvent:);
             KRHookInstanceMethod(appDelegate, pressesSel, ^IMP(IMP *origSlot) {
                 return imp_implementationWithBlock(^(id selfObj, NSSet<UIPress *> *presses, UIPressesEvent *event) {
-                    if (KryptonSettings.shared.macOSInputEnabled && !KRIsTextInputActive()) {
-                        for (UIPress *press in presses) {
-                            if (@available(iOS 13.4, *)) {
-                                if (press.key && KRHandleDesktopKey(press.key)) {
-                                    return;
-                                }
-                            }
-                        }
+                    if (KRProcessPressesEvent(presses, event)) {
+                        return;
                     }
                     IMP orig = *origSlot;
                     if (orig) {

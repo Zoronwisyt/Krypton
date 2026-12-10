@@ -6,739 +6,442 @@
 #import <UIKit/UIKit.h>
 #include <objc/runtime.h>
 
-static const void *kKRHomeStyledKey = &kKRHomeStyledKey;
-static const void *kKRHomeButtonStyledKey = &kKRHomeButtonStyledKey;
-static const void *kKRTopBarBadgeKey = &kKRTopBarBadgeKey;
-static const void *kKRTabFeedbackKey = &kKRTabFeedbackKey;
+static const void *kKRSettingsFooterKey = &kKRSettingsFooterKey;
 
-@interface KryptonHomeActionBridge : NSObject
-+ (instancetype)shared;
-- (void)onTapKryptonPill:(id)sender;
-- (void)onButtonTouchDown:(UIControl *)sender;
-- (void)onButtonTouchUp:(UIControl *)sender;
+static BOOL KRIsColorDark(UIColor *color) {
+    if (!color) {
+        return NO;
+    }
+    CGFloat r = 1.0, g = 1.0, b = 1.0, a = 1.0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return lum < 0.5;
+    }
+    CGFloat w = 1.0;
+    if ([color getWhite:&w alpha:&a]) {
+        return w < 0.5;
+    }
+    return NO;
+}
+
+@interface KryptonNativeSettingsFooterView : UIView
+@property (nonatomic, weak) UIViewController *ownerVC;
+@property (nonatomic, strong, nullable) UIView *wrappedOriginalFooter;
+@property (nonatomic, assign) CGFloat lastMeasuredWidth;
+- (void)applyThemeFromTableView:(UITableView *)tableView;
+- (void)syncSwitchesFromSettings;
+- (void)refreshDiagnosticsCaption;
+- (CGFloat)updateLayoutForWidth:(CGFloat)width;
 @end
 
-@implementation KryptonHomeActionBridge
-
-+ (instancetype)shared {
-    static KryptonHomeActionBridge *instance = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        instance = [[KryptonHomeActionBridge alloc] init];
-    });
-    return instance;
+@implementation KryptonNativeSettingsFooterView {
+    UIView *_sectionContainer;
+    UILabel *_headerLabel;
+    UIView *_rowsCard;
+    UIView *_diagRow;
+    UILabel *_diagLabel;
+    UILabel *_captionLabel;
+    NSMutableArray<UISwitch *> *_switches;
+    NSMutableArray<UILabel *> *_rowLabels;
+    NSMutableArray<UIView *> *_separators;
+    UIView *_topDivider;
+    UIView *_bottomDivider;
+    NSLayoutConstraint *_wrappedHeightConstraint;
+    NSTimer *_captionTimer;
 }
 
-- (void)onTapKryptonPill:(id)sender {
-    (void)sender;
-    KRPresentKryptonSettingsModal();
+- (instancetype)initWithOwnerVC:(UIViewController *)ownerVC wrappedFooter:(UIView *)wrappedFooter {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _ownerVC = ownerVC;
+        _wrappedOriginalFooter = wrappedFooter;
+        _switches = [NSMutableArray array];
+        _rowLabels = [NSMutableArray array];
+        _separators = [NSMutableArray array];
+        [self buildUI];
+    }
+    return self;
 }
 
-- (void)onButtonTouchDown:(UIControl *)sender {
-    [UIView animateWithDuration:0.12
-                          delay:0.0
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-        sender.transform = CGAffineTransformMakeScale(0.95, 0.95);
-        sender.alpha = 0.85;
-    } completion:nil];
+- (void)willMoveToSuperview:(UIView *)newSuperview {
+    [super willMoveToSuperview:newSuperview];
+    if (!newSuperview) {
+        [_captionTimer invalidate];
+        _captionTimer = nil;
+    }
 }
 
-- (void)onButtonTouchUp:(UIControl *)sender {
-    [UIView animateWithDuration:0.22
-                          delay:0.0
-         usingSpringWithDamping:0.75
-          initialSpringVelocity:0.4
-                        options:UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        sender.transform = CGAffineTransformIdentity;
-        sender.alpha = 1.0;
-    } completion:nil];
+- (void)dealloc {
+    [_captionTimer invalidate];
+    _captionTimer = nil;
+}
+
+- (void)buildUI {
+    UIStackView *outer = [[UIStackView alloc] init];
+    outer.axis = UILayoutConstraintAxisVertical;
+    outer.spacing = 0.0;
+    outer.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:outer];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [outer.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [outer.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [outer.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [outer.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+    ]];
+
+    if (_wrappedOriginalFooter) {
+        CGFloat origH = _wrappedOriginalFooter.bounds.size.height;
+        if (origH <= 0.0) {
+            origH = [_wrappedOriginalFooter systemLayoutSizeFittingSize:UILayoutFittingCompressedSize].height;
+        }
+        _wrappedOriginalFooter.translatesAutoresizingMaskIntoConstraints = NO;
+        _wrappedHeightConstraint = [_wrappedOriginalFooter.heightAnchor constraintEqualToConstant:MAX(0.0, origH)];
+        _wrappedHeightConstraint.active = YES;
+        [outer addArrangedSubview:_wrappedOriginalFooter];
+    }
+
+    _sectionContainer = [[UIView alloc] init];
+    _sectionContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [outer addArrangedSubview:_sectionContainer];
+
+    _headerLabel = [[UILabel alloc] init];
+    _headerLabel.text = @"Performance & Engine";
+    _headerLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    _headerLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_sectionContainer addSubview:_headerLabel];
+
+    _rowsCard = [[UIView alloc] init];
+    _rowsCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [_sectionContainer addSubview:_rowsCard];
+
+    _topDivider = [[UIView alloc] init];
+    _topDivider.translatesAutoresizingMaskIntoConstraints = NO;
+    [_rowsCard addSubview:_topDivider];
+
+    _bottomDivider = [[UIView alloc] init];
+    _bottomDivider.translatesAutoresizingMaskIntoConstraints = NO;
+    [_rowsCard addSubview:_bottomDivider];
+
+    UIStackView *rowsStack = [[UIStackView alloc] init];
+    rowsStack.axis = UILayoutConstraintAxisVertical;
+    rowsStack.spacing = 0.0;
+    rowsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_rowsCard addSubview:rowsStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_topDivider.topAnchor constraintEqualToAnchor:_rowsCard.topAnchor],
+        [_topDivider.leadingAnchor constraintEqualToAnchor:_rowsCard.leadingAnchor],
+        [_topDivider.trailingAnchor constraintEqualToAnchor:_rowsCard.trailingAnchor],
+        [_topDivider.heightAnchor constraintEqualToConstant:0.5],
+
+        [rowsStack.topAnchor constraintEqualToAnchor:_topDivider.bottomAnchor],
+        [rowsStack.leadingAnchor constraintEqualToAnchor:_rowsCard.leadingAnchor],
+        [rowsStack.trailingAnchor constraintEqualToAnchor:_rowsCard.trailingAnchor],
+
+        [_bottomDivider.topAnchor constraintEqualToAnchor:rowsStack.bottomAnchor],
+        [_bottomDivider.leadingAnchor constraintEqualToAnchor:_rowsCard.leadingAnchor],
+        [_bottomDivider.trailingAnchor constraintEqualToAnchor:_rowsCard.trailingAnchor],
+        [_bottomDivider.bottomAnchor constraintEqualToAnchor:_rowsCard.bottomAnchor],
+        [_bottomDivider.heightAnchor constraintEqualToConstant:0.5],
+    ]];
+
+    NSArray<NSArray<NSString *> *> *items = @[
+        @[@"120Hz ProMotion Display", @"proMotionEnabled"],
+        @[@"Metal Zero-Copy Compositor", @"metalZeroCopyEnabled"],
+        @[@"Compositor Frame Drain", @"autoreleaseDrainEnabled"],
+        @[@"Memory Pressure Guard", @"memoryGuardEnabled"],
+        @[@"Desktop Keyboard & Trackpad", @"macOSInputEnabled"],
+        @[@"Timeline Performance Readout", @"hudVisible"],
+    ];
+
+    for (NSArray<NSString *> *entry in items) {
+        UIView *row = [self makeSwitchRowWithTitle:entry[0] propKey:entry[1]];
+        [rowsStack addArrangedSubview:row];
+        [rowsStack addArrangedSubview:[self makeRowSeparator]];
+    }
+
+    _diagRow = [self makeDiagnosticsRow];
+    [rowsStack addArrangedSubview:_diagRow];
+
+    _captionLabel = [[UILabel alloc] init];
+    _captionLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    _captionLabel.numberOfLines = 0;
+    _captionLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_sectionContainer addSubview:_captionLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_headerLabel.topAnchor constraintEqualToAnchor:_sectionContainer.topAnchor constant:20.0],
+        [_headerLabel.leadingAnchor constraintEqualToAnchor:_sectionContainer.leadingAnchor constant:16.0],
+        [_headerLabel.trailingAnchor constraintEqualToAnchor:_sectionContainer.trailingAnchor constant:-16.0],
+
+        [_rowsCard.topAnchor constraintEqualToAnchor:_headerLabel.bottomAnchor constant:8.0],
+        [_rowsCard.leadingAnchor constraintEqualToAnchor:_sectionContainer.leadingAnchor],
+        [_rowsCard.trailingAnchor constraintEqualToAnchor:_sectionContainer.trailingAnchor],
+
+        [_captionLabel.topAnchor constraintEqualToAnchor:_rowsCard.bottomAnchor constant:8.0],
+        [_captionLabel.leadingAnchor constraintEqualToAnchor:_sectionContainer.leadingAnchor constant:16.0],
+        [_captionLabel.trailingAnchor constraintEqualToAnchor:_sectionContainer.trailingAnchor constant:-16.0],
+        [_captionLabel.bottomAnchor constraintEqualToAnchor:_sectionContainer.bottomAnchor constant:-24.0],
+    ]];
+
+    [self refreshDiagnosticsCaption];
+    KryptonNativeSettingsFooterView * __weak weakSelf = self;
+    _captionTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                    repeats:YES
+                                                      block:^(NSTimer * _Nonnull timer) {
+        KryptonNativeSettingsFooterView *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf refreshDiagnosticsCaption];
+    }];
+}
+
+- (UIView *)makeRowSeparator {
+    UIView *container = [[UIView alloc] init];
+    container.backgroundColor = [UIColor clearColor];
+    UIView *line = [[UIView alloc] init];
+    line.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:line];
+    [NSLayoutConstraint activateConstraints:@[
+        [container.heightAnchor constraintEqualToConstant:0.5],
+        [line.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [line.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+        [line.leadingAnchor constraintEqualToAnchor:container.leadingAnchor constant:16.0],
+        [line.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+    ]];
+    [_separators addObject:line];
+    return container;
+}
+
+- (UIView *)makeSwitchRowWithTitle:(NSString *)title propKey:(NSString *)propKey {
+    UIView *row = [[UIView alloc] init];
+    [row.heightAnchor constraintEqualToConstant:48.0].active = YES;
+
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = title;
+    lbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+    lbl.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:lbl];
+    [_rowLabels addObject:lbl];
+
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = [[KryptonSettings.shared valueForKey:propKey] boolValue];
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    objc_setAssociatedObject(sw, "krPropKey", propKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [sw addTarget:self action:@selector(onSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [row addSubview:sw];
+    [_switches addObject:sw];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [lbl.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16.0],
+        [lbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+        [lbl.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-12.0],
+        [sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16.0],
+        [sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
+    ]];
+    return row;
+}
+
+- (UIView *)makeDiagnosticsRow {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn.heightAnchor constraintEqualToConstant:48.0].active = YES;
+    [btn addTarget:self action:@selector(onTapDiagnostics) forControlEvents:UIControlEventTouchUpInside];
+    if (@available(iOS 13.4, *)) {
+        btn.pointerInteractionEnabled = YES;
+    }
+
+    _diagLabel = [[UILabel alloc] init];
+    _diagLabel.text = @"Interface & Control Diagnostics";
+    _diagLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+    _diagLabel.userInteractionEnabled = NO;
+    _diagLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn addSubview:_diagLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_diagLabel.leadingAnchor constraintEqualToAnchor:btn.leadingAnchor constant:16.0],
+        [_diagLabel.centerYAnchor constraintEqualToAnchor:btn.centerYAnchor],
+        [_diagLabel.trailingAnchor constraintLessThanOrEqualToAnchor:btn.trailingAnchor constant:-16.0],
+    ]];
+    return btn;
+}
+
+- (void)onSwitchChanged:(UISwitch *)sender {
+    NSString *propKey = objc_getAssociatedObject(sender, "krPropKey");
+    if (propKey) {
+        [KryptonSettings.shared setValue:@(sender.isOn) forKey:propKey];
+        if ([propKey isEqualToString:@"hudVisible"]) {
+            KRToggleStudioHUDVisibility(sender.isOn);
+        }
+    }
+}
+
+- (void)onTapDiagnostics {
+    NSDictionary *rep = KRRunControlAuditInKeyWindow();
+    NSString *msg = [NSString stringWithFormat:
+        @"Visible Controls: %@\nWired: %@\nUnwired: %@\nUndersized (<32pt): %@\n\nSaved to Documents/KryptonAudit.json",
+        rep[@"totalVisibleControls"],
+        rep[@"wiredControls"],
+        rep[@"unwiredControls"],
+        rep[@"undersizedControls"]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Diagnostics Complete"
+                                                                   message:msg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    UIViewController *presenter = self.ownerVC ?: KRFindKeyWindow().rootViewController;
+    while (presenter.presentedViewController) {
+        presenter = presenter.presentedViewController;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)syncSwitchesFromSettings {
+    for (UISwitch *sw in _switches) {
+        NSString *propKey = objc_getAssociatedObject(sw, "krPropKey");
+        if (propKey) {
+            BOOL expected = [[KryptonSettings.shared valueForKey:propKey] boolValue];
+            if (sw.isOn != expected) {
+                sw.on = expected;
+            }
+        }
+    }
+}
+
+- (void)refreshDiagnosticsCaption {
+    KryptonTelemetry::shared().refreshMemoryFootprint();
+    KryptonTelemetrySnapshot s = KryptonTelemetry::shared().snapshot();
+    _captionLabel.text = [NSString stringWithFormat:
+        @"Alight Motion %@ (%@)  ·  %.0f FPS  ·  %.1f ms  ·  %.0f MB",
+        kKryptonTargetVersion,
+        kKryptonTargetBuild,
+        s.fps,
+        s.lastFrameMs,
+        s.physFootprintMB];
+}
+
+- (void)applyThemeFromTableView:(UITableView *)tableView {
+    BOOL isDark = KRIsColorDark(tableView.backgroundColor);
+
+    UIColor *rowBg = isDark
+        ? KRColorPanel()
+        : [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:1.0];
+    UIColor *primaryText = isDark
+        ? KRColorTextPrimary()
+        : [UIColor colorWithRed:0x3C / 255.0 green:0x43 / 255.0 blue:0x4C / 255.0 alpha:1.0];
+    UIColor *mutedText = isDark
+        ? KRColorTextSecondary()
+        : [UIColor colorWithRed:0x7A / 255.0 green:0x82 / 255.0 blue:0x8F / 255.0 alpha:1.0];
+    UIColor *sepColor = isDark
+        ? KRColorBorder()
+        : [UIColor colorWithRed:0xE5 / 255.0 green:0xE7 / 255.0 blue:0xEB / 255.0 alpha:1.0];
+    UIColor *switchTint = KRColorAccentMint();
+
+    for (UITableViewCell *cell in tableView.visibleCells) {
+        UIView *titleObj = KRGetObjectProperty(cell, @"titleLabel");
+        if ([titleObj isKindOfClass:[UILabel class]]) {
+            UILabel *nativeLbl = (UILabel *)titleObj;
+            if (nativeLbl.textColor) {
+                primaryText = nativeLbl.textColor;
+            }
+        }
+        UIView *swObj = KRGetObjectProperty(cell, @"switchButton");
+        if ([swObj isKindOfClass:[UISwitch class]]) {
+            UISwitch *nativeSw = (UISwitch *)swObj;
+            if (nativeSw.onTintColor) {
+                switchTint = nativeSw.onTintColor;
+            }
+        }
+    }
+
+    self.backgroundColor = [UIColor clearColor];
+    _rowsCard.backgroundColor = rowBg;
+    _headerLabel.textColor = mutedText;
+    _captionLabel.textColor = mutedText;
+    _topDivider.backgroundColor = sepColor;
+    _bottomDivider.backgroundColor = sepColor;
+    for (UIView *sep in _separators) {
+        sep.backgroundColor = sepColor;
+    }
+    for (UILabel *lbl in _rowLabels) {
+        lbl.textColor = primaryText;
+    }
+    _diagLabel.textColor = primaryText;
+    for (UISwitch *sw in _switches) {
+        sw.onTintColor = switchTint;
+    }
+}
+
+- (CGFloat)updateLayoutForWidth:(CGFloat)width {
+    if (width <= 0.0) {
+        return 0.0;
+    }
+    _lastMeasuredWidth = width;
+    CGSize fitting = [self systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
+                      withHorizontalFittingPriority:UILayoutPriorityRequired
+                            verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    self.frame = CGRectMake(0.0, 0.0, width, ceil(fitting.height));
+    return self.frame.size.height;
 }
 
 @end
 
-// MARK: - Styling Helpers
-
-static void KRAttachPressFeedback(UIControl *ctrl) {
-    if (!ctrl || objc_getAssociatedObject(ctrl, kKRTabFeedbackKey)) {
+static void KREnsureNativeSettingsFooter(UIViewController *vc) {
+    if (!vc) {
         return;
     }
-    objc_setAssociatedObject(ctrl, kKRTabFeedbackKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    KryptonHomeActionBridge *bridge = [KryptonHomeActionBridge shared];
-    [ctrl addTarget:bridge action:@selector(onButtonTouchDown:) forControlEvents:UIControlEventTouchDown];
-    [ctrl addTarget:bridge
-             action:@selector(onButtonTouchUp:)
-   forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-}
-
-static void KRStyleCardSurface(UIView *view, CGFloat radius) {
-    if (!view) {
+    UIView *tableObj = KRGetObjectProperty(vc, @"sTableView");
+    if (![tableObj isKindOfClass:[UITableView class]]) {
         return;
     }
-    view.backgroundColor = KRColorPanel();
-    view.layer.cornerRadius = radius;
-    view.layer.borderWidth = 1.0;
-    view.layer.borderColor = KRColorBorder().CGColor;
-    view.layer.shadowColor = [UIColor blackColor].CGColor;
-    view.layer.shadowOpacity = 0.28;
-    view.layer.shadowRadius = 10.0;
-    view.layer.shadowOffset = CGSizeMake(0.0, 4.0);
-}
-
-static void KRStylePillControl(UIView *ctrl, BOOL primaryAccent) {
-    if (!ctrl) {
-        return;
-    }
-    ctrl.backgroundColor = primaryAccent ? KRColorAccentBlue() : KRColorControl();
-    ctrl.layer.cornerRadius = 10.0;
-    ctrl.layer.borderWidth = primaryAccent ? 0.0 : 1.0;
-    ctrl.layer.borderColor = KRColorBorder().CGColor;
-    if ([ctrl isKindOfClass:[UIButton class]]) {
-        UIButton *btn = (UIButton *)ctrl;
-        [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        if (@available(iOS 13.4, *)) {
-            btn.pointerInteractionEnabled = YES;
-        }
-        KRAttachPressFeedback(btn);
-    }
-}
-
-static void KRStyleDarkTextField(UIView *v) {
-    if (![v isKindOfClass:[UITextField class]]) {
-        return;
-    }
-    UITextField *tf = (UITextField *)v;
-    tf.backgroundColor = KRColorPanel();
-    tf.textColor = KRColorTextPrimary();
-    tf.tintColor = KRColorAccentBlue();
-    tf.keyboardAppearance = UIKeyboardAppearanceDark;
-    tf.layer.cornerRadius = 10.0;
-    tf.layer.borderWidth = 1.0;
-    tf.layer.borderColor = KRColorBorder().CGColor;
-    if (tf.placeholder.length > 0) {
-        tf.attributedPlaceholder = [[NSAttributedString alloc]
-            initWithString:tf.placeholder
-                attributes:@{NSForegroundColorAttributeName: KRColorTextMuted()}];
-    }
-}
-
-static void KRStyleIconButton(UIView *v) {
-    if (!v || objc_getAssociatedObject(v, kKRHomeButtonStyledKey)) {
-        return;
-    }
-    objc_setAssociatedObject(v, kKRHomeButtonStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    v.backgroundColor = KRColorPanel();
-    v.layer.cornerRadius = 16.0;
-    v.layer.borderWidth = 1.0;
-    v.layer.borderColor = KRColorBorder().CGColor;
-    v.tintColor = KRColorTextPrimary();
-    if ([v isKindOfClass:[UIControl class]]) {
-        KRAttachPressFeedback((UIControl *)v);
-    }
-}
-
-static void KRWalkAndRefineLabels(UIView *root, int depth) {
-    if (!root || depth > 5) {
-        return;
-    }
-    for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:[UILabel class]]) {
-            UILabel *lbl = (UILabel *)sub;
-            if (lbl.font.pointSize >= 14.0) {
-                lbl.textColor = KRColorTextPrimary();
-            } else {
-                lbl.textColor = KRColorTextSecondary();
-            }
-        } else if ([sub isKindOfClass:[UIButton class]]) {
-            UIButton *btn = (UIButton *)sub;
-            btn.tintColor = KRColorAccentBlue();
-            if (@available(iOS 13.4, *)) {
-                btn.pointerInteractionEnabled = YES;
-            }
-            KRAttachPressFeedback(btn);
-        }
-        KRWalkAndRefineLabels(sub, depth + 1);
-    }
-}
-
-static void KRConfigureGlobalDarkAppearance(void) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled) {
+    UITableView *tv = (UITableView *)tableObj;
+    CGFloat width = tv.bounds.size.width;
+    if (width <= 0.0) {
         return;
     }
 
-    if (@available(iOS 13.0, *)) {
-        UINavigationBarAppearance *navApp = [[UINavigationBarAppearance alloc] init];
-        [navApp configureWithOpaqueBackground];
-        navApp.backgroundColor = KRColorSurface();
-        navApp.shadowColor = KRColorBorder();
-        navApp.titleTextAttributes = @{NSForegroundColorAttributeName: KRColorTextPrimary()};
-        navApp.largeTitleTextAttributes = @{NSForegroundColorAttributeName: KRColorTextPrimary()};
-        UINavigationBar.appearance.standardAppearance = navApp;
-        UINavigationBar.appearance.scrollEdgeAppearance = navApp;
-        UINavigationBar.appearance.compactAppearance = navApp;
-        UINavigationBar.appearance.tintColor = KRColorAccentBlue();
-
-        UITabBarAppearance *tabApp = [[UITabBarAppearance alloc] init];
-        [tabApp configureWithOpaqueBackground];
-        tabApp.backgroundColor = KRColorSurface();
-        tabApp.shadowColor = KRColorBorder();
-        UITabBar.appearance.standardAppearance = tabApp;
-        if (@available(iOS 15.0, *)) {
-            UITabBar.appearance.scrollEdgeAppearance = tabApp;
-        }
-        UITabBar.appearance.tintColor = KRColorAccentBlue();
-        UITabBar.appearance.unselectedItemTintColor = KRColorTextMuted();
+    KryptonNativeSettingsFooterView *footer = objc_getAssociatedObject(vc, kKRSettingsFooterKey);
+    if (!footer) {
+        UIView *existing = (tv.tableFooterView && ![tv.tableFooterView isKindOfClass:[KryptonNativeSettingsFooterView class]])
+            ? tv.tableFooterView
+            : nil;
+        footer = [[KryptonNativeSettingsFooterView alloc] initWithOwnerVC:vc wrappedFooter:existing];
+        objc_setAssociatedObject(vc, kKRSettingsFooterKey, footer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    UITableView.appearance.backgroundColor = KRColorCanvas();
-    UITableView.appearance.separatorColor = KRColorBorder();
-    UICollectionView.appearance.backgroundColor = KRColorCanvas();
-    UISearchBar.appearance.barTintColor = KRColorSurface();
-    UISearchBar.appearance.tintColor = KRColorAccentBlue();
-}
+    [footer applyThemeFromTableView:tv];
+    [footer syncSwitchesFromSettings];
 
-// MARK: - Section Stylers
-
-static void KRStyleMainVC(UIViewController *vc) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !vc) {
-        return;
-    }
-    vc.view.backgroundColor = KRColorCanvas();
-    vc.view.tintColor = KRColorAccentBlue();
-
-    UIView *mainView = KRGetObjectProperty(vc, @"mainView");
-    if ([mainView isKindOfClass:[UIView class]]) {
-        mainView.backgroundColor = KRColorCanvas();
-    }
-
-    UIView *topBar = KRGetObjectProperty(vc, @"topBar");
-    if ([topBar isKindOfClass:[UIView class]]) {
-        topBar.backgroundColor = KRColorSurface();
-    }
-
-    UIView *topBarContent = KRGetObjectProperty(vc, @"topBarContent");
-    if ([topBarContent isKindOfClass:[UIView class]]) {
-        topBarContent.backgroundColor = [UIColor clearColor];
-
-        if (!objc_getAssociatedObject(topBarContent, kKRTopBarBadgeKey)) {
-            UIButton *krBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-            [krBtn setTitle:@"KR" forState:UIControlStateNormal];
-            [krBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            krBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightBold];
-            krBtn.backgroundColor = KRColorAccentViolet();
-            krBtn.layer.cornerRadius = 12.0;
-            krBtn.layer.borderWidth = 1.0;
-            krBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-            krBtn.contentEdgeInsets = UIEdgeInsetsMake(4.0, 10.0, 4.0, 10.0);
-            krBtn.translatesAutoresizingMaskIntoConstraints = NO;
-            [krBtn addTarget:[KryptonHomeActionBridge shared]
-                      action:@selector(onTapKryptonPill:)
-            forControlEvents:UIControlEventTouchUpInside];
-            KRAttachPressFeedback(krBtn);
-            if (@available(iOS 13.4, *)) {
-                krBtn.pointerInteractionEnabled = YES;
-            }
-            [topBarContent addSubview:krBtn];
-            [NSLayoutConstraint activateConstraints:@[
-                [krBtn.centerYAnchor constraintEqualToAnchor:topBarContent.centerYAnchor],
-                [krBtn.centerXAnchor constraintEqualToAnchor:topBarContent.centerXAnchor],
-                [krBtn.heightAnchor constraintEqualToConstant:24.0],
-            ]];
-            objc_setAssociatedObject(topBarContent, kKRTopBarBadgeKey, krBtn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
-
-    UIView *topUnderLine = KRGetObjectProperty(vc, @"topUnderLineView");
-    if ([topUnderLine isKindOfClass:[UIView class]]) {
-        topUnderLine.backgroundColor = KRColorBorder();
-    }
-
-    UIView *settingBtn = KRGetObjectProperty(vc, @"settingButton");
-    if ([settingBtn isKindOfClass:[UIView class]]) {
-        KRStyleIconButton(settingBtn);
-    }
-
-    UIView *accountBtn = KRGetObjectProperty(vc, @"accountButton");
-    if ([accountBtn isKindOfClass:[UIView class]]) {
-        KRStyleIconButton(accountBtn);
-    }
-
-    UIView *tabBarView = KRGetObjectProperty(vc, @"tabBarView");
-    if ([tabBarView isKindOfClass:[UIView class]]) {
-        tabBarView.backgroundColor = KRColorSurface();
-        tabBarView.layer.borderWidth = 0.75;
-        tabBarView.layer.borderColor = KRColorBorder().CGColor;
-        tabBarView.layer.shadowColor = [UIColor blackColor].CGColor;
-        tabBarView.layer.shadowOpacity = 0.38;
-        tabBarView.layer.shadowRadius = 14.0;
-        tabBarView.layer.shadowOffset = CGSizeMake(0.0, -4.0);
-        KRWalkAndRefineLabels(tabBarView, 0);
+    if (tv.tableFooterView != footer || fabs(footer.lastMeasuredWidth - width) > 0.5) {
+        [footer updateLayoutForWidth:width];
+        tv.tableFooterView = footer;
     }
 }
-
-static void KRStyleHomeVC(UIViewController *vc) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !vc) {
-        return;
-    }
-    vc.view.backgroundColor = KRColorCanvas();
-
-    UIView *feedTable = KRGetObjectProperty(vc, @"feedTableView");
-    if ([feedTable isKindOfClass:[UITableView class]]) {
-        UITableView *tv = (UITableView *)feedTable;
-        tv.backgroundColor = KRColorCanvas();
-        tv.separatorColor = [UIColor clearColor];
-    }
-
-    UIView *feedCollection = KRGetObjectProperty(vc, @"feedCollectionView");
-    if ([feedCollection isKindOfClass:[UICollectionView class]]) {
-        feedCollection.backgroundColor = KRColorCanvas();
-    }
-
-    UIView *socialView = KRGetObjectProperty(vc, @"feedSocialLinkView");
-    if ([socialView isKindOfClass:[UIView class]]) {
-        KRStyleCardSurface(socialView, 12.0);
-        KRWalkAndRefineLabels(socialView, 0);
-    }
-}
-
-static void KRStyleProjectsVC(UIViewController *vc) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !vc) {
-        return;
-    }
-    vc.view.backgroundColor = KRColorCanvas();
-    UIView *col = KRGetObjectProperty(vc, @"pCollectionView");
-    if ([col isKindOfClass:[UICollectionView class]]) {
-        UICollectionView *cv = (UICollectionView *)col;
-        cv.backgroundColor = KRColorCanvas();
-        cv.alwaysBounceVertical = YES;
-        UIEdgeInsets insets = cv.contentInset;
-        if (insets.top < 8.0) {
-            insets.top = 10.0;
-        }
-        if (insets.bottom < 88.0) {
-            insets.bottom = 88.0;
-        }
-        cv.contentInset = insets;
-    }
-}
-
-static void KRStyleProjectsCell(UICollectionViewCell *cell) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !cell) {
-        return;
-    }
-    if (!objc_getAssociatedObject(cell, kKRHomeStyledKey)) {
-        objc_setAssociatedObject(cell, kKRHomeStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        cell.backgroundColor = [UIColor clearColor];
-        KRStyleCardSurface(cell.contentView, 14.0);
-        cell.contentView.clipsToBounds = YES;
-    }
-
-    UIView *thumb = KRGetObjectProperty(cell, @"thumbnailImageView");
-    if ([thumb isKindOfClass:[UIImageView class]]) {
-        UIImageView *iv = (UIImageView *)thumb;
-        iv.backgroundColor = KRColorCanvas();
-        iv.layer.cornerRadius = 10.0;
-        iv.layer.borderWidth = 0.5;
-        iv.layer.borderColor = KRColorBorder().CGColor;
-        iv.clipsToBounds = YES;
-    }
-
-    UIView *nameLbl = KRGetObjectProperty(cell, @"projectNameLabel");
-    if ([nameLbl isKindOfClass:[UILabel class]]) {
-        UILabel *lbl = (UILabel *)nameLbl;
-        lbl.textColor = KRColorTextPrimary();
-        lbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-    }
-
-    UIView *infoLbl = KRGetObjectProperty(cell, @"projectInfoLabel");
-    if ([infoLbl isKindOfClass:[UILabel class]]) {
-        UILabel *lbl = (UILabel *)infoLbl;
-        lbl.textColor = KRColorTextSecondary();
-        lbl.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightRegular];
-    }
-
-    UIView *bottomLine = KRGetObjectProperty(cell, @"bottomLineView");
-    if ([bottomLine isKindOfClass:[UIView class]]) {
-        bottomLine.hidden = YES;
-    }
-
-    UIView *selectedColor = KRGetObjectProperty(cell, @"selectedColorView");
-    if ([selectedColor isKindOfClass:[UIView class]]) {
-        selectedColor.backgroundColor = [KRColorAccentBlue() colorWithAlphaComponent:0.18];
-        selectedColor.layer.cornerRadius = 14.0;
-    }
-}
-
-static void KRStyleGenericCardView(UIView *view) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !view) {
-        return;
-    }
-    if ([view isKindOfClass:[UICollectionViewCell class]]) {
-        UICollectionViewCell *cell = (UICollectionViewCell *)view;
-        cell.backgroundColor = [UIColor clearColor];
-        KRStyleCardSurface(cell.contentView, 14.0);
-        cell.contentView.clipsToBounds = YES;
-        KRWalkAndRefineLabels(cell.contentView, 0);
-    } else if ([view isKindOfClass:[UITableViewCell class]]) {
-        UITableViewCell *cell = (UITableViewCell *)view;
-        cell.backgroundColor = KRColorSurface();
-        cell.contentView.backgroundColor = KRColorSurface();
-        KRWalkAndRefineLabels(cell.contentView, 0);
-    } else {
-        view.backgroundColor = KRColorSurface();
-        KRWalkAndRefineLabels(view, 0);
-    }
-}
-
-static void KRStyleCreateVC(UIViewController *vc) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !vc) {
-        return;
-    }
-    vc.view.tintColor = KRColorAccentBlue();
-
-    UIView *dimmBtn = KRGetObjectProperty(vc, @"dimmButton");
-    if ([dimmBtn isKindOfClass:[UIView class]]) {
-        dimmBtn.backgroundColor = [UIColor colorWithRed:0x05 / 255.0 green:0x06 / 255.0 blue:0x09 / 255.0 alpha:0.76];
-    }
-
-    UIView *contentArea = KRGetObjectProperty(vc, @"contentAreaView");
-    if ([contentArea isKindOfClass:[UIView class]]) {
-        contentArea.backgroundColor = KRColorSurface();
-        contentArea.layer.cornerRadius = 20.0;
-        contentArea.layer.borderWidth = 1.0;
-        contentArea.layer.borderColor = KRColorBorder().CGColor;
-        contentArea.layer.shadowColor = [UIColor blackColor].CGColor;
-        contentArea.layer.shadowOpacity = 0.55;
-        contentArea.layer.shadowRadius = 24.0;
-        contentArea.layer.shadowOffset = CGSizeMake(0.0, 12.0);
-    }
-
-    UIView *tabArea = KRGetObjectProperty(vc, @"tabAreaView");
-    if ([tabArea isKindOfClass:[UIView class]]) {
-        tabArea.backgroundColor = KRColorPanel();
-        tabArea.layer.cornerRadius = 10.0;
-        tabArea.layer.borderWidth = 1.0;
-        tabArea.layer.borderColor = KRColorBorder().CGColor;
-    }
-
-    UIView *selectedTab = KRGetObjectProperty(vc, @"selectedTabView");
-    if ([selectedTab isKindOfClass:[UIView class]]) {
-        selectedTab.backgroundColor = KRColorAccentBlue();
-        selectedTab.layer.cornerRadius = 2.0;
-    }
-
-    UIView *bgArea = KRGetObjectProperty(vc, @"backgroundAreaView");
-    if ([bgArea isKindOfClass:[UIView class]]) {
-        bgArea.backgroundColor = [UIColor clearColor];
-    }
-
-    NSArray<NSString *> *primaryLabelProps = @[
-        @"titleLabel", @"titleResolutionLabel", @"titleFrameRateLabel", @"titleBackgroundLabel",
-    ];
-    for (NSString *prop in primaryLabelProps) {
-        UIView *v = KRGetObjectProperty(vc, prop);
-        if ([v isKindOfClass:[UILabel class]]) {
-            ((UILabel *)v).textColor = KRColorTextPrimary();
-        }
-    }
-
-    UIView *subLbl = KRGetObjectProperty(vc, @"titleResolutionSubLabel");
-    if ([subLbl isKindOfClass:[UILabel class]]) {
-        ((UILabel *)subLbl).textColor = KRColorTextSecondary();
-    }
-
-    NSArray<NSString *> *fieldProps = @[@"titleField", @"valueWidthField", @"valueHeightField"];
-    for (NSString *prop in fieldProps) {
-        KRStyleDarkTextField(KRGetObjectProperty(vc, prop));
-    }
-
-    NSArray<NSString *> *pillProps = @[
-        @"resRatio16v9", @"resRatio9v16", @"resRatio4v5", @"resRatio1v1", @"resRatio4v3", @"resRatioCustom",
-        @"unlinkButton", @"valueResolutionButton", @"valueFrameRateButton", @"valueBackgroundButton",
-    ];
-    for (NSString *prop in pillProps) {
-        KRStylePillControl(KRGetObjectProperty(vc, prop), NO);
-    }
-
-    UIView *createBtn = KRGetObjectProperty(vc, @"createButton");
-    if ([createBtn isKindOfClass:[UIView class]]) {
-        KRStylePillControl(createBtn, YES);
-        createBtn.layer.cornerRadius = 12.0;
-    }
-
-    UIView *templateBtn = KRGetObjectProperty(vc, @"startFromTemplateButton");
-    if ([templateBtn isKindOfClass:[UIView class]]) {
-        KRStylePillControl(templateBtn, NO);
-        templateBtn.layer.cornerRadius = 12.0;
-    }
-}
-
-static void KRStyleSettingsVC(UIViewController *vc) {
-    if (!KryptonSettings.shared.uiOverhaulEnabled || !vc) {
-        return;
-    }
-    vc.view.backgroundColor = KRColorCanvas();
-    vc.view.tintColor = KRColorAccentBlue();
-
-    UIView *containerView = KRGetObjectProperty(vc, @"containerView");
-    if ([containerView isKindOfClass:[UIView class]]) {
-        containerView.backgroundColor = KRColorSurface();
-        containerView.layer.borderWidth = 1.0;
-        containerView.layer.borderColor = KRColorBorder().CGColor;
-    }
-
-    UIView *dimmView = KRGetObjectProperty(vc, @"dimmView");
-    if ([dimmView isKindOfClass:[UIView class]]) {
-        dimmView.backgroundColor = [UIColor colorWithRed:0x05 / 255.0 green:0x06 / 255.0 blue:0x09 / 255.0 alpha:0.65];
-    }
-
-    UIView *sTable = KRGetObjectProperty(vc, @"sTableView");
-    if ([sTable isKindOfClass:[UITableView class]]) {
-        UITableView *tv = (UITableView *)sTable;
-        tv.backgroundColor = KRColorCanvas();
-        tv.separatorColor = KRColorBorder();
-    }
-}
-
-// MARK: - Hook Installation
 
 void KRInstallHomeUIOverhaulHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        KRConfigureGlobalDarkAppearance();
-
-        // Enforce dark UIUserInterfaceStyle across all UIWindows (including SwiftUI HostingControllers).
-        KRHookVoidAfter([UIWindow class], @selector(makeKeyAndVisible), ^(id selfObj) {
-            if (!KryptonSettings.shared.uiOverhaulEnabled || ![selfObj isKindOfClass:[UIWindow class]]) {
-                return;
-            }
-            UIWindow *win = (UIWindow *)selfObj;
-            if (@available(iOS 13.0, *)) {
-                win.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            }
-            win.tintColor = KRColorAccentBlue();
-            win.backgroundColor = KRColorCanvas();
-        });
-
-        // Main shell & Navigation tabs
-        Class mainNC = NSClassFromString(@"_TtC12AlightMotion6MainNC");
-        if (mainNC) {
-            KRHookVoidAfter(mainNC, @selector(viewDidLoad), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UINavigationController class]]) {
-                    UINavigationController *nc = (UINavigationController *)selfObj;
-                    nc.view.backgroundColor = KRColorCanvas();
-                    nc.navigationBar.barStyle = UIBarStyleBlack;
-                    nc.navigationBar.tintColor = KRColorAccentBlue();
-                }
-            });
-        }
-
-        Class mainVC = NSClassFromString(@"_TtC12AlightMotion6MainVC");
-        if (mainVC) {
-            KRHookVoidAfter(mainVC, @selector(viewDidLoad), ^(id selfObj) {
+        Class settingsVC = NSClassFromString(@"_TtC12AlightMotion10SettingsVC");
+        if (settingsVC) {
+            KRHookVoidAfter(settingsVC, @selector(viewDidLoad), ^(id selfObj) {
                 if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleMainVC((UIViewController *)selfObj);
+                    KREnsureNativeSettingsFooter((UIViewController *)selfObj);
                 }
             });
-            KRHookVoidBoolAfter(mainVC, @selector(viewWillAppear:), ^(id selfObj, BOOL animated) {
+            KRHookVoidBoolAfter(settingsVC, @selector(viewWillAppear:), ^(id selfObj, BOOL animated) {
                 (void)animated;
                 if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleMainVC((UIViewController *)selfObj);
+                    KREnsureNativeSettingsFooter((UIViewController *)selfObj);
                 }
             });
-            KRHookVoidAfter(mainVC, @selector(viewDidLayoutSubviews), ^(id selfObj) {
+            KRHookVoidAfter(settingsVC, @selector(viewDidLayoutSubviews), ^(id selfObj) {
                 if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleMainVC((UIViewController *)selfObj);
+                    KREnsureNativeSettingsFooter((UIViewController *)selfObj);
                 }
             });
         }
 
-        // Home & Feed
-        Class homeVC = NSClassFromString(@"_TtC12AlightMotion6HomeVC");
-        if (homeVC) {
-            KRHookVoidAfter(homeVC, @selector(viewDidLoad), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleHomeVC((UIViewController *)selfObj);
-                }
-            });
-            KRHookVoidBoolAfter(homeVC, @selector(viewWillAppear:), ^(id selfObj, BOOL animated) {
-                (void)animated;
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleHomeVC((UIViewController *)selfObj);
-                }
-            });
-        }
-
-        Class feedVC = NSClassFromString(@"_TtC12AlightMotion6FeedVC");
-        if (feedVC) {
-            KRHookVoidAfter(feedVC, @selector(viewDidLoad), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    ((UIViewController *)selfObj).view.backgroundColor = KRColorCanvas();
-                }
-            });
-        }
-
-        // Projects Section
-        Class projectsVC = NSClassFromString(@"_TtC12AlightMotion10ProjectsVC");
-        if (projectsVC) {
-            KRHookVoidAfter(projectsVC, @selector(viewDidLoad), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleProjectsVC((UIViewController *)selfObj);
-                }
-            });
-            KRHookVoidBoolAfter(projectsVC, @selector(viewWillAppear:), ^(id selfObj, BOOL animated) {
-                (void)animated;
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleProjectsVC((UIViewController *)selfObj);
-                }
-            });
-        }
-
-        Class projectsCell = NSClassFromString(@"_TtC12AlightMotion12ProjectsCell");
-        if (projectsCell) {
-            KRHookVoidAfter(projectsCell, @selector(awakeFromNib), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UICollectionViewCell class]]) {
-                    KRStyleProjectsCell((UICollectionViewCell *)selfObj);
-                }
-            });
-            KRHookVoidBoolAfter(projectsCell, @selector(setHighlighted:), ^(id selfObj, BOOL highlighted) {
-                if (!KryptonSettings.shared.uiOverhaulEnabled || ![selfObj isKindOfClass:[UICollectionViewCell class]]) {
-                    return;
-                }
-                UICollectionViewCell *cell = (UICollectionViewCell *)selfObj;
-                [UIView animateWithDuration:0.16
-                                      delay:0.0
-                                    options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
-                                 animations:^{
-                    cell.contentView.transform = highlighted
-                        ? CGAffineTransformMakeScale(0.97, 0.97)
-                        : CGAffineTransformIdentity;
-                    cell.contentView.layer.borderColor = highlighted
-                        ? KRColorAccentBlue().CGColor
-                        : KRColorBorder().CGColor;
-                } completion:nil];
-            });
-        }
-
-        Class projHeader = NSClassFromString(@"_TtC12AlightMotion26ProjectsReusableHeaderView");
-        if (projHeader) {
-            KRHookVoidAfter(projHeader, @selector(awakeFromNib), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UIView class]]) {
-                    UIView *v = (UIView *)selfObj;
-                    v.backgroundColor = [UIColor clearColor];
-                    KRWalkAndRefineLabels(v, 0);
-                }
-            });
-        }
-
-        // Templates, Tutorials & Elements VCs
-        NSArray<NSString *> *templateAndElementVCs = @[
-            @"_TtC12AlightMotion10TutorialVC",
-            @"_TtC12AlightMotion16GettingStartedVC",
-            @"_TtC12AlightMotion10NextStepVC",
-            @"_TtC12AlightMotion10ElementsVC",
-            @"_TtC12AlightMotion12MyElementsVC",
-            @"_TtC12AlightMotion18FeaturedElementsVC",
-            @"_TtC12AlightMotion38TemplateBasedLivePreviewViewController",
-        ];
-        for (NSString *clsName in templateAndElementVCs) {
-            Class c = NSClassFromString(clsName);
-            if (c) {
-                KRHookVoidAfter(c, @selector(viewDidLoad), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIViewController class]]) {
-                        ((UIViewController *)selfObj).view.backgroundColor = KRColorCanvas();
-                    }
-                });
-            }
-        }
-
-        // Home, Feed, Template & Element Cards
-        NSArray<NSString *> *cardCells = @[
-            @"_TtC12AlightMotion12FeedCardCell",
-            @"_TtC12AlightMotion14FeedEffectCell",
-            @"_TtC12AlightMotion22FullCollectionViewCell",
-            @"_TtC12AlightMotion17FullTableViewCell",
-            @"_TtC12AlightMotion19BottomTableViewCell",
-            @"_TtC12AlightMotion17LeftTableViewCell",
-            @"_TtC12AlightMotion18SplitTableViewCell",
-            @"_TtC12AlightMotion19EffectTableViewCell",
-            @"_TtC12AlightMotion33DownloadableProjectCollectionCell",
-            @"_TtC12AlightMotion32MoreSampleProjectsCollectionCell",
-            @"_TtC12AlightMotion22TutorialCollectionCell",
-            @"_TtC12AlightMotion12ElementsCell",
-            @"_TtC12AlightMotion19FeaturedElementCell",
-            @"_TtC12AlightMotion13MyElementCell",
-        ];
-        for (NSString *clsName in cardCells) {
-            Class c = NSClassFromString(clsName);
-            if (c) {
-                KRHookVoidAfter(c, @selector(awakeFromNib), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIView class]]) {
-                        KRStyleGenericCardView((UIView *)selfObj);
-                    }
-                });
-            }
-        }
-
-        // New Project Creation Modal
-        Class createVC = NSClassFromString(@"_TtC12AlightMotion8CreateVC");
-        if (createVC) {
-            KRHookVoidAfter(createVC, @selector(viewDidLoad), ^(id selfObj) {
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleCreateVC((UIViewController *)selfObj);
-                }
-            });
-            KRHookVoidBoolAfter(createVC, @selector(viewWillAppear:), ^(id selfObj, BOOL animated) {
-                (void)animated;
-                if ([selfObj isKindOfClass:[UIViewController class]]) {
-                    KRStyleCreateVC((UIViewController *)selfObj);
-                }
-            });
-        }
-
-        // Settings Section
-        NSArray<NSString *> *settingsVCs = @[
-            @"_TtC12AlightMotion19SettingsContainerVC",
-            @"_TtC12AlightMotion10SettingsNC",
-            @"_TtC12AlightMotion10SettingsVC",
-            @"_TtC12AlightMotion7AboutVC",
-            @"_TtC12AlightMotion11MyAccountVC",
-            @"_TtC12AlightMotion13UsedStorageVC",
-        ];
-        for (NSString *clsName in settingsVCs) {
-            Class c = NSClassFromString(clsName);
-            if (c) {
-                KRHookVoidAfter(c, @selector(viewDidLoad), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIViewController class]]) {
-                        KRStyleSettingsVC((UIViewController *)selfObj);
-                    }
-                });
-            }
-        }
-
-        NSArray<NSString *> *settingsCells = @[
-            @"_TtC12AlightMotion18SettingsHeaderView",
-            @"_TtC12AlightMotion16SettingTitleCell",
-            @"_TtC12AlightMotion18SettingSegmentCell",
-            @"_TtC12AlightMotion17SettingSwitchCell",
-            @"_TtC12AlightMotion15SettingPushCell",
-            @"_TtC12AlightMotion17SettingActionCell",
-            @"_TtC12AlightMotion15SettingLinkCell",
-            @"_TtC12AlightMotion14SettingSepCell",
-            @"_TtC12AlightMotion16SettingPopupCell",
-        ];
-        for (NSString *clsName in settingsCells) {
-            Class c = NSClassFromString(clsName);
-            if (c) {
-                KRHookVoidAfter(c, @selector(awakeFromNib), ^(id selfObj) {
-                    if ([selfObj isKindOfClass:[UIView class]]) {
-                        KRStyleGenericCardView((UIView *)selfObj);
-                    }
-                });
-            }
-        }
-
-        os_log(KRLog(), "HomeUIOverhaul hooks installed");
+        os_log(KRLog(), "Native SettingsVC integration hooks installed");
     });
 }
