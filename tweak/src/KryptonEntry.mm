@@ -1,5 +1,6 @@
 #import "KryptonConfig.h"
 #import "KryptonEnginePerf.h"
+#import "KryptonHomeUI.h"
 #import "KryptonMacOSCompat.h"
 #import "KryptonThemeAndUI.h"
 
@@ -17,6 +18,7 @@ static void KryptonEntry(void) {
 
         KRInstallEnginePerfHooks();
         KRInstallThemeAndUIHooks();
+        KRInstallHomeUIOverhaulHooks();
         KRInstallMacOSCompatHooks();
     }
 }

@@ -82,27 +82,6 @@ static BOOL KRHandleDesktopKey(UIKey *key) {
     return NO;
 }
 
-@interface NSObject (KryptonAppDelegateInput)
-- (void)kr_pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event;
-@end
-
-@implementation NSObject (KryptonAppDelegateInput)
-
-- (void)kr_pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    if (KryptonSettings.shared.macOSInputEnabled && !KRIsTextInputActive()) {
-        for (UIPress *press in presses) {
-            if (@available(iOS 13.4, *)) {
-                if (press.key && KRHandleDesktopKey(press.key)) {
-                    return;
-                }
-            }
-        }
-    }
-    [self kr_pressesBegan:presses withEvent:event];
-}
-
-@end
-
 @interface KryptonScrollZoomHandler : NSObject
 - (void)handleScrollPan:(UIPanGestureRecognizer *)gr;
 @end
@@ -149,56 +128,50 @@ static void KRAttachScrollZoomToView(UIView *view) {
     }
 }
 
-@interface UIViewController (KryptonMacOSCompat)
-- (void)kr_timelineMacViewDidLoad;
-@end
-
-@implementation UIViewController (KryptonMacOSCompat)
-
-- (void)kr_timelineMacViewDidLoad {
-    [self kr_timelineMacViewDidLoad];
-    KRAttachScrollZoomToView(self.view);
-}
-
-@end
-
-@interface UIView (KryptonMacOSCompat)
-- (void)kr_previewDidMoveToWindow;
-@end
-
-@implementation UIView (KryptonMacOSCompat)
-
-- (void)kr_previewDidMoveToWindow {
-    [self kr_previewDidMoveToWindow];
-    if (self.window) {
-        KRAttachScrollZoomToView(self);
-    }
-}
-
-@end
-
 void KRInstallMacOSCompatHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         Class appDelegate = NSClassFromString(@"_TtC12AlightMotion11AppDelegate");
         if (appDelegate) {
-            KRSwizzleInstanceMethod(appDelegate,
-                                    @selector(pressesBegan:withEvent:),
-                                    @selector(kr_pressesBegan:withEvent:));
+            SEL pressesSel = @selector(pressesBegan:withEvent:);
+            KRHookInstanceMethod(appDelegate, pressesSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^(id selfObj, NSSet<UIPress *> *presses, UIPressesEvent *event) {
+                    if (KryptonSettings.shared.macOSInputEnabled && !KRIsTextInputActive()) {
+                        for (UIPress *press in presses) {
+                            if (@available(iOS 13.4, *)) {
+                                if (press.key && KRHandleDesktopKey(press.key)) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    IMP orig = *origSlot;
+                    if (orig) {
+                        ((void (*)(id, SEL, NSSet<UIPress *> *, UIPressesEvent *))orig)(selfObj, pressesSel, presses, event);
+                    }
+                });
+            });
         }
 
         Class timelineVC = NSClassFromString(@"_TtC12AlightMotion22TimelineViewController");
         if (timelineVC) {
-            KRSwizzleInstanceMethod(timelineVC,
-                                    @selector(viewDidLoad),
-                                    @selector(kr_timelineMacViewDidLoad));
+            KRHookVoidAfter(timelineVC, @selector(viewDidLoad), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIViewController class]]) {
+                    KRAttachScrollZoomToView(((UIViewController *)selfObj).view);
+                }
+            });
         }
 
         Class previewView = NSClassFromString(@"_TtC12AlightMotion18ProjectPreviewView");
         if (previewView) {
-            KRSwizzleInstanceMethod(previewView,
-                                    @selector(didMoveToWindow),
-                                    @selector(kr_previewDidMoveToWindow));
+            KRHookVoidAfter(previewView, @selector(didMoveToWindow), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIView class]]) {
+                    UIView *v = (UIView *)selfObj;
+                    if (v.window) {
+                        KRAttachScrollZoomToView(v);
+                    }
+                }
+            });
         }
 
         os_log(KRLog(), "MacOSCompat hooks installed");

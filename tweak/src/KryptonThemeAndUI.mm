@@ -9,25 +9,6 @@ static const void *kKryptonHUDTagKey = &kKryptonHUDTagKey;
 static const void *kKryptonThemedKey = &kKryptonThemedKey;
 static __weak UIView *gActiveStudioHUD = nil;
 
-static UIColor *KRColorCanvas(void) {
-    return [UIColor colorWithRed:0x0B / 255.0 green:0x0D / 255.0 blue:0x12 / 255.0 alpha:1.0];
-}
-static UIColor *KRColorPanel(void) {
-    return [UIColor colorWithRed:0x14 / 255.0 green:0x18 / 255.0 blue:0x21 / 255.0 alpha:1.0];
-}
-static UIColor *KRColorControl(void) {
-    return [UIColor colorWithRed:0x1E / 255.0 green:0x24 / 255.0 blue:0x33 / 255.0 alpha:1.0];
-}
-static UIColor *KRColorAccentBlue(void) {
-    return [UIColor colorWithRed:0x5B / 255.0 green:0x8C / 255.0 blue:0xFF / 255.0 alpha:1.0];
-}
-static UIColor *KRColorAccentViolet(void) {
-    return [UIColor colorWithRed:0x7C / 255.0 green:0x5C / 255.0 blue:0xFF / 255.0 alpha:1.0];
-}
-static UIColor *KRColorBorder(void) {
-    return [UIColor colorWithRed:0x2A / 255.0 green:0x32 / 255.0 blue:0x46 / 255.0 alpha:0.9];
-}
-
 // MARK: - Control Auditor
 
 @interface KryptonControlAuditor : NSObject
@@ -173,11 +154,22 @@ static UIColor *KRColorBorder(void) {
     [stack addArrangedSubview:auditBtn];
 
     [self refreshTelemetry];
+    KryptonSettingsVC * __weak weakSelf = self;
     _refreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
-                                                     target:self
-                                                   selector:@selector(refreshTelemetry)
-                                                   userInfo:nil
-                                                    repeats:YES];
+                                                     repeats:YES
+                                                       block:^(NSTimer * _Nonnull timer) {
+        KryptonSettingsVC *strongSelf = weakSelf;
+        if (!strongSelf) {
+            [timer invalidate];
+            return;
+        }
+        [strongSelf refreshTelemetry];
+    }];
+}
+
+- (void)dealloc {
+    [_refreshTimer invalidate];
+    _refreshTimer = nil;
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -348,17 +340,32 @@ static UIColor *KRColorBorder(void) {
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onDragHUD:)];
         [self addGestureRecognizer:pan];
 
+        KryptonStudioHUDView * __weak weakSelf = self;
         _timer = [NSTimer scheduledTimerWithTimeInterval:0.75
-                                                  target:self
-                                                selector:@selector(updateTelemetry)
-                                                userInfo:nil
-                                                 repeats:YES];
+                                                 repeats:YES
+                                                   block:^(NSTimer * _Nonnull timer) {
+            KryptonStudioHUDView *strongSelf = weakSelf;
+            if (!strongSelf) {
+                [timer invalidate];
+                return;
+            }
+            [strongSelf updateTelemetry];
+        }];
     }
     return self;
 }
 
+- (void)willMoveToSuperview:(UIView *)newSuperview {
+    [super willMoveToSuperview:newSuperview];
+    if (!newSuperview) {
+        [_timer invalidate];
+        _timer = nil;
+    }
+}
+
 - (void)dealloc {
     [_timer invalidate];
+    _timer = nil;
 }
 
 - (UIButton *)makeActionButton:(NSString *)title selector:(SEL)sel target:(id)target accent:(BOOL)accent {
@@ -440,18 +447,7 @@ static UIColor *KRColorBorder(void) {
 }
 
 - (void)onOpenSettings {
-    UIWindow *win = KRFindKeyWindow();
-    UIViewController *top = win.rootViewController;
-    while (top.presentedViewController) {
-        top = top.presentedViewController;
-    }
-    if (!top) {
-        return;
-    }
-    KryptonSettingsVC *vc = [[KryptonSettingsVC alloc] init];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-    nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    [top presentViewController:nav animated:YES completion:nil];
+    KRPresentKryptonSettingsModal();
 }
 
 - (void)updateTelemetry {
@@ -481,54 +477,26 @@ static void KRApplyStudioThemeToView(UIView *view, BOOL isCanvasRoot) {
     view.tintColor = KRColorAccentBlue();
 }
 
-@interface UIViewController (KryptonTheme)
-- (void)kr_themedViewDidLoad;
-- (void)kr_projectEditViewDidLoad;
-@end
-
-@implementation UIViewController (KryptonTheme)
-
-- (void)kr_themedViewDidLoad {
-    [self kr_themedViewDidLoad];
-    NSString *clsName = NSStringFromClass([self class]);
-    BOOL isRoot = [clsName containsString:@"HomeVC"] || [clsName containsString:@"ProjectEditVC"];
-    KRApplyStudioThemeToView(self.view, isRoot);
+void KRPresentKryptonSettingsModal(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = KRFindKeyWindow();
+        UIViewController *top = win.rootViewController;
+        while (top.presentedViewController) {
+            top = top.presentedViewController;
+        }
+        if (!top) {
+            return;
+        }
+        KryptonSettingsVC *vc = [[KryptonSettingsVC alloc] init];
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        nav.navigationBar.barTintColor = KRColorSurface();
+        nav.navigationBar.tintColor = KRColorAccentBlue();
+        nav.navigationBar.titleTextAttributes = @{NSForegroundColorAttributeName: KRColorTextPrimary()};
+        nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        [top presentViewController:nav animated:YES completion:nil];
+    });
 }
-
-- (void)kr_projectEditViewDidLoad {
-    [self kr_projectEditViewDidLoad];
-    KRApplyStudioThemeToView(self.view, YES);
-
-    if (!objc_getAssociatedObject(self, kKryptonHUDTagKey)) {
-        KryptonStudioHUDView *hud = [[KryptonStudioHUDView alloc] initWithFrame:CGRectZero];
-        hud.translatesAutoresizingMaskIntoConstraints = NO;
-        hud.hidden = !KryptonSettings.shared.hudVisible;
-        [self.view addSubview:hud];
-        [NSLayoutConstraint activateConstraints:@[
-            [hud.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
-            [hud.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        ]];
-        objc_setAssociatedObject(self, kKryptonHUDTagKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        gActiveStudioHUD = hud;
-    }
-}
-
-@end
-
-@interface UIView (KryptonTheme)
-- (void)kr_themedDidMoveToWindow;
-@end
-
-@implementation UIView (KryptonTheme)
-
-- (void)kr_themedDidMoveToWindow {
-    [self kr_themedDidMoveToWindow];
-    if (self.window) {
-        KRApplyStudioThemeToView(self, NO);
-    }
-}
-
-@end
 
 void KRToggleStudioHUDVisibility(BOOL visible) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -543,9 +511,26 @@ void KRInstallThemeAndUIHooks(void) {
     dispatch_once(&onceToken, ^{
         Class projectEditVC = NSClassFromString(@"_TtC12AlightMotion13ProjectEditVC");
         if (projectEditVC) {
-            KRSwizzleInstanceMethod(projectEditVC,
-                                    @selector(viewDidLoad),
-                                    @selector(kr_projectEditViewDidLoad));
+            KRHookVoidAfter(projectEditVC, @selector(viewDidLoad), ^(id selfObj) {
+                if (![selfObj isKindOfClass:[UIViewController class]]) {
+                    return;
+                }
+                UIViewController *vc = (UIViewController *)selfObj;
+                KRApplyStudioThemeToView(vc.view, YES);
+
+                if (!objc_getAssociatedObject(vc, kKryptonHUDTagKey)) {
+                    KryptonStudioHUDView *hud = [[KryptonStudioHUDView alloc] initWithFrame:CGRectZero];
+                    hud.translatesAutoresizingMaskIntoConstraints = NO;
+                    hud.hidden = !KryptonSettings.shared.hudVisible;
+                    [vc.view addSubview:hud];
+                    [NSLayoutConstraint activateConstraints:@[
+                        [hud.topAnchor constraintEqualToAnchor:vc.view.safeAreaLayoutGuide.topAnchor constant:8.0],
+                        [hud.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],
+                    ]];
+                    objc_setAssociatedObject(vc, kKryptonHUDTagKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    gActiveStudioHUD = hud;
+                }
+            });
         }
 
         NSArray<NSString *> *themedVCs = @[
@@ -565,12 +550,15 @@ void KRInstallThemeAndUIHooks(void) {
             @"_TtC12AlightMotion16EditPointPanelVC",
             @"_TtC12AlightMotion8ExportVC",
             @"_TtC12AlightMotion15ExportPreviewVC",
-            @"_TtC12AlightMotion6HomeVC",
         ];
         for (NSString *name in themedVCs) {
             Class c = NSClassFromString(name);
             if (c) {
-                KRSwizzleInstanceMethod(c, @selector(viewDidLoad), @selector(kr_themedViewDidLoad));
+                KRHookVoidAfter(c, @selector(viewDidLoad), ^(id selfObj) {
+                    if ([selfObj isKindOfClass:[UIViewController class]]) {
+                        KRApplyStudioThemeToView(((UIViewController *)selfObj).view, NO);
+                    }
+                });
             }
         }
 
@@ -582,7 +570,14 @@ void KRInstallThemeAndUIHooks(void) {
         for (NSString *name in themedViews) {
             Class c = NSClassFromString(name);
             if (c) {
-                KRSwizzleInstanceMethod(c, @selector(didMoveToWindow), @selector(kr_themedDidMoveToWindow));
+                KRHookVoidAfter(c, @selector(didMoveToWindow), ^(id selfObj) {
+                    if ([selfObj isKindOfClass:[UIView class]]) {
+                        UIView *v = (UIView *)selfObj;
+                        if (v.window) {
+                            KRApplyStudioThemeToView(v, NO);
+                        }
+                    }
+                });
             }
         }
 

@@ -19,8 +19,30 @@ FOUNDATION_EXTERN os_log_t KRLog(void);
 /// and logs the runtime ASLR slide without crashing on mismatch.
 BOOL KRVerifyHostMachOUUID(NSString *_Nullable *_Nullable outUUID, intptr_t *_Nullable outSlide);
 
-/// Safely swizzles an instance method on `cls` using class_addMethod + method_exchangeImplementations.
-BOOL KRSwizzleInstanceMethod(Class _Nullable cls, SEL origSel, SEL swizSel);
+/// Safely hooks an instance method on `cls` with a per-class IMP (no shared category collisions).
+/// `makeIMP` receives `origSlot`, which is populated with the previous IMP (or nil if inherited/none).
+BOOL KRHookInstanceMethod(Class _Nullable cls, SEL sel, IMP _Nullable (^makeIMP)(IMP _Nonnull *origSlot));
+
+/// Hooks a zero-arg void instance method on `cls`, running `afterBlock` after the original IMP.
+BOOL KRHookVoidAfter(Class _Nullable cls, SEL sel, void (^afterBlock)(id selfObj));
+
+/// Hooks a one-arg BOOL void instance method on `cls`, running `afterBlock` after the original IMP.
+BOOL KRHookVoidBoolAfter(Class _Nullable cls, SEL sel, void (^afterBlock)(id selfObj, BOOL arg));
+
+/// Crash-safe @objc object getter helper (checks respondsToSelector:, never throws NSUndefinedKeyException).
+id _Nullable KRGetObjectProperty(id _Nullable obj, NSString *selectorName);
+
+/// Shared Obsidian & Charcoal UI palette.
+UIColor *KRColorCanvas(void);
+UIColor *KRColorSurface(void);
+UIColor *KRColorPanel(void);
+UIColor *KRColorControl(void);
+UIColor *KRColorBorder(void);
+UIColor *KRColorTextPrimary(void);
+UIColor *KRColorTextSecondary(void);
+UIColor *KRColorTextMuted(void);
+UIColor *KRColorAccentBlue(void);
+UIColor *KRColorAccentViolet(void);
 
 /// Walks connectedScenes -> key UIWindow -> presented/child VC hierarchy for `className`.
 UIViewController *_Nullable KRFindActiveViewControllerOfClassName(NSString *className);

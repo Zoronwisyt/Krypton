@@ -33,107 +33,6 @@ static NSDictionary *KREnhanceMetalPixelBufferAttrs(NSDictionary *orig) {
     return [merged copy];
 }
 
-// MARK: - CADisplayLink ProMotion Hooks
-
-@interface CADisplayLink (KryptonPerf)
-- (void)kr_setPreferredFramesPerSecond:(NSInteger)fps;
-- (void)kr_setPreferredFrameRateRange:(CAFrameRateRange)range API_AVAILABLE(ios(15.0));
-@end
-
-@implementation CADisplayLink (KryptonPerf)
-
-- (void)kr_setPreferredFramesPerSecond:(NSInteger)fps {
-    if (KryptonSettings.shared.proMotionEnabled && (fps == 0 || (fps > 0 && fps < 120))) {
-        fps = 120;
-    }
-    [self kr_setPreferredFramesPerSecond:fps];
-}
-
-- (void)kr_setPreferredFrameRateRange:(CAFrameRateRange)range API_AVAILABLE(ios(15.0)) {
-    if (KryptonSettings.shared.proMotionEnabled && range.maximum < 120.0f) {
-        range = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
-    }
-    [self kr_setPreferredFrameRateRange:range];
-}
-
-@end
-
-// MARK: - CAMetalLayer Hooks
-
-@interface CAMetalLayer (KryptonPerf)
-- (void)kr_setMaximumDrawableCount:(NSUInteger)count;
-- (void)kr_setPresentsWithTransaction:(BOOL)flag;
-@end
-
-@implementation CAMetalLayer (KryptonPerf)
-
-- (void)kr_setMaximumDrawableCount:(NSUInteger)count {
-    if (KryptonSettings.shared.metalZeroCopyEnabled && count < 3) {
-        count = 3;
-    }
-    [self kr_setMaximumDrawableCount:count];
-}
-
-- (void)kr_setPresentsWithTransaction:(BOOL)flag {
-    // Keep non-transaction presentation fast for interactive Metal viewports.
-    [self kr_setPresentsWithTransaction:flag];
-}
-
-@end
-
-// MARK: - AMCompositor Hooks
-
-@interface NSObject (KryptonAMCompositor)
-- (NSDictionary *)kr_sourcePixelBufferAttributes;
-- (NSDictionary *)kr_requiredPixelBufferAttributesForRenderContext;
-- (void)kr_startVideoCompositionRequest:(AVAsynchronousVideoCompositionRequest *)request;
-@end
-
-@implementation NSObject (KryptonAMCompositor)
-
-- (NSDictionary *)kr_sourcePixelBufferAttributes {
-    NSDictionary *orig = [self kr_sourcePixelBufferAttributes];
-    return KREnhanceMetalPixelBufferAttrs(orig);
-}
-
-- (NSDictionary *)kr_requiredPixelBufferAttributesForRenderContext {
-    NSDictionary *orig = [self kr_requiredPixelBufferAttributesForRenderContext];
-    return KREnhanceMetalPixelBufferAttrs(orig);
-}
-
-- (void)kr_startVideoCompositionRequest:(AVAsynchronousVideoCompositionRequest *)request {
-    uint64_t t0 = mach_continuous_time();
-    if (KryptonSettings.shared.autoreleaseDrainEnabled) {
-        @autoreleasepool {
-            [self kr_startVideoCompositionRequest:request];
-        }
-    } else {
-        [self kr_startVideoCompositionRequest:request];
-    }
-    uint64_t t1 = mach_continuous_time();
-    KryptonTelemetry::shared().recordCompositedFrame(KRNanosecondsToMs(t1 - t0));
-}
-
-@end
-
-// MARK: - TimelineView Scroll Hygiene
-
-@interface UIScrollView (KryptonTimelinePerf)
-- (void)kr_timelineDidMoveToWindow;
-@end
-
-@implementation UIScrollView (KryptonTimelinePerf)
-
-- (void)kr_timelineDidMoveToWindow {
-    [self kr_timelineDidMoveToWindow];
-    if (self.window) {
-        self.decelerationRate = UIScrollViewDecelerationRateFast;
-        self.layer.shouldRasterize = NO;
-    }
-}
-
-@end
-
 // MARK: - Display FPS & Memory Pressure
 
 @interface KryptonPerfMonitor : NSObject
@@ -215,42 +114,100 @@ static NSDictionary *KREnhanceMetalPixelBufferAttrs(NSDictionary *orig) {
 void KRInstallEnginePerfHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        KRSwizzleInstanceMethod([CADisplayLink class],
-                                @selector(setPreferredFramesPerSecond:),
-                                @selector(kr_setPreferredFramesPerSecond:));
+        SEL fpsSel = @selector(setPreferredFramesPerSecond:);
+        KRHookInstanceMethod([CADisplayLink class], fpsSel, ^IMP(IMP *origSlot) {
+            return imp_implementationWithBlock(^(id selfObj, NSInteger fps) {
+                if (KryptonSettings.shared.proMotionEnabled && (fps == 0 || (fps > 0 && fps < 120))) {
+                    fps = 120;
+                }
+                IMP orig = *origSlot;
+                if (orig) {
+                    ((void (*)(id, SEL, NSInteger))orig)(selfObj, fpsSel, fps);
+                }
+            });
+        });
+
         if (@available(iOS 15.0, *)) {
-            KRSwizzleInstanceMethod([CADisplayLink class],
-                                    @selector(setPreferredFrameRateRange:),
-                                    @selector(kr_setPreferredFrameRateRange:));
+            SEL rangeSel = @selector(setPreferredFrameRateRange:);
+            KRHookInstanceMethod([CADisplayLink class], rangeSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^(id selfObj, CAFrameRateRange range) {
+                    if (KryptonSettings.shared.proMotionEnabled && range.maximum < 120.0f) {
+                        range = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+                    }
+                    IMP orig = *origSlot;
+                    if (orig) {
+                        ((void (*)(id, SEL, CAFrameRateRange))orig)(selfObj, rangeSel, range);
+                    }
+                });
+            });
         }
 
-        KRSwizzleInstanceMethod([CAMetalLayer class],
-                                @selector(setMaximumDrawableCount:),
-                                @selector(kr_setMaximumDrawableCount:));
-        KRSwizzleInstanceMethod([CAMetalLayer class],
-                                @selector(setPresentsWithTransaction:),
-                                @selector(kr_setPresentsWithTransaction:));
+        SEL maxDrawSel = @selector(setMaximumDrawableCount:);
+        KRHookInstanceMethod([CAMetalLayer class], maxDrawSel, ^IMP(IMP *origSlot) {
+            return imp_implementationWithBlock(^(id selfObj, NSUInteger count) {
+                if (KryptonSettings.shared.metalZeroCopyEnabled && count > 0 && count < 3) {
+                    count = 3;
+                }
+                IMP orig = *origSlot;
+                if (orig) {
+                    ((void (*)(id, SEL, NSUInteger))orig)(selfObj, maxDrawSel, count);
+                }
+            });
+        });
 
         Class amCompositor = NSClassFromString(@"_TtC12AlightMotion12AMCompositor");
         if (amCompositor) {
-            KRSwizzleInstanceMethod(amCompositor,
-                                    @selector(sourcePixelBufferAttributes),
-                                    @selector(kr_sourcePixelBufferAttributes));
-            KRSwizzleInstanceMethod(amCompositor,
-                                    @selector(requiredPixelBufferAttributesForRenderContext),
-                                    @selector(kr_requiredPixelBufferAttributesForRenderContext));
-            KRSwizzleInstanceMethod(amCompositor,
-                                    @selector(startVideoCompositionRequest:),
-                                    @selector(kr_startVideoCompositionRequest:));
+            SEL srcAttrsSel = @selector(sourcePixelBufferAttributes);
+            KRHookInstanceMethod(amCompositor, srcAttrsSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^NSDictionary *(id selfObj) {
+                    IMP orig = *origSlot;
+                    NSDictionary *res = orig ? ((NSDictionary *(*)(id, SEL))orig)(selfObj, srcAttrsSel) : nil;
+                    return KREnhanceMetalPixelBufferAttrs(res);
+                });
+            });
+
+            SEL reqAttrsSel = @selector(requiredPixelBufferAttributesForRenderContext);
+            KRHookInstanceMethod(amCompositor, reqAttrsSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^NSDictionary *(id selfObj) {
+                    IMP orig = *origSlot;
+                    NSDictionary *res = orig ? ((NSDictionary *(*)(id, SEL))orig)(selfObj, reqAttrsSel) : nil;
+                    return KREnhanceMetalPixelBufferAttrs(res);
+                });
+            });
+
+            SEL startReqSel = @selector(startVideoCompositionRequest:);
+            KRHookInstanceMethod(amCompositor, startReqSel, ^IMP(IMP *origSlot) {
+                return imp_implementationWithBlock(^(id selfObj, AVAsynchronousVideoCompositionRequest *request) {
+                    uint64_t t0 = mach_continuous_time();
+                    IMP orig = *origSlot;
+                    if (orig) {
+                        if (KryptonSettings.shared.autoreleaseDrainEnabled) {
+                            @autoreleasepool {
+                                ((void (*)(id, SEL, AVAsynchronousVideoCompositionRequest *))orig)(selfObj, startReqSel, request);
+                            }
+                        } else {
+                            ((void (*)(id, SEL, AVAsynchronousVideoCompositionRequest *))orig)(selfObj, startReqSel, request);
+                        }
+                    }
+                    uint64_t t1 = mach_continuous_time();
+                    KryptonTelemetry::shared().recordCompositedFrame(KRNanosecondsToMs(t1 - t0));
+                });
+            });
         } else {
             os_log_error(KRLog(), "AMCompositor class not found at startup");
         }
 
         Class timelineView = NSClassFromString(@"_TtC12AlightMotion12TimelineView");
         if (timelineView) {
-            KRSwizzleInstanceMethod(timelineView,
-                                    @selector(didMoveToWindow),
-                                    @selector(kr_timelineDidMoveToWindow));
+            KRHookVoidAfter(timelineView, @selector(didMoveToWindow), ^(id selfObj) {
+                if ([selfObj isKindOfClass:[UIScrollView class]]) {
+                    UIScrollView *sv = (UIScrollView *)selfObj;
+                    if (sv.window) {
+                        sv.decelerationRate = UIScrollViewDecelerationRateFast;
+                        sv.layer.shouldRasterize = NO;
+                    }
+                }
+            });
         }
 
         [KryptonPerfMonitor.shared start];

@@ -1,5 +1,6 @@
 #import "KryptonConfig.h"
 
+#include <cstdlib>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
@@ -61,29 +62,107 @@ BOOL KRVerifyHostMachOUUID(NSString **outUUID, intptr_t *outSlide) {
     return NO;
 }
 
-BOOL KRSwizzleInstanceMethod(Class cls, SEL origSel, SEL swizSel) {
-    if (!cls || !origSel || !swizSel) {
+BOOL KRHookInstanceMethod(Class cls, SEL sel, IMP (^makeIMP)(IMP *origSlot)) {
+    if (!cls || !sel || !makeIMP) {
         return NO;
     }
-    Method origMethod = class_getInstanceMethod(cls, origSel);
-    Method swizMethod = class_getInstanceMethod(cls, swizSel);
-    if (!origMethod || !swizMethod) {
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method) {
         return NO;
     }
 
-    BOOL didAdd = class_addMethod(cls,
-                                  origSel,
-                                  method_getImplementation(swizMethod),
-                                  method_getTypeEncoding(swizMethod));
-    if (didAdd) {
-        class_replaceMethod(cls,
-                            swizSel,
-                            method_getImplementation(origMethod),
-                            method_getTypeEncoding(origMethod));
-    } else {
-        method_exchangeImplementations(origMethod, swizMethod);
+    IMP *origSlot = (IMP *)std::malloc(sizeof(IMP));
+    if (!origSlot) {
+        return NO;
+    }
+    *origSlot = method_getImplementation(method);
+
+    IMP newIMP = makeIMP(origSlot);
+    if (!newIMP) {
+        std::free(origSlot);
+        return NO;
+    }
+
+    const char *types = method_getTypeEncoding(method);
+    BOOL didAdd = class_addMethod(cls, sel, newIMP, types);
+    if (!didAdd) {
+        *origSlot = method_setImplementation(method, newIMP);
     }
     return YES;
+}
+
+BOOL KRHookVoidAfter(Class cls, SEL sel, void (^afterBlock)(id selfObj)) {
+    if (!afterBlock) {
+        return NO;
+    }
+    void (^copiedAfter)(id) = [afterBlock copy];
+    return KRHookInstanceMethod(cls, sel, ^IMP(IMP *origSlot) {
+        return imp_implementationWithBlock(^(id selfObj) {
+            IMP orig = *origSlot;
+            if (orig) {
+                ((void (*)(id, SEL))orig)(selfObj, sel);
+            }
+            copiedAfter(selfObj);
+        });
+    });
+}
+
+BOOL KRHookVoidBoolAfter(Class cls, SEL sel, void (^afterBlock)(id selfObj, BOOL arg)) {
+    if (!afterBlock) {
+        return NO;
+    }
+    void (^copiedAfter)(id, BOOL) = [afterBlock copy];
+    return KRHookInstanceMethod(cls, sel, ^IMP(IMP *origSlot) {
+        return imp_implementationWithBlock(^(id selfObj, BOOL arg) {
+            IMP orig = *origSlot;
+            if (orig) {
+                ((void (*)(id, SEL, BOOL))orig)(selfObj, sel, arg);
+            }
+            copiedAfter(selfObj, arg);
+        });
+    });
+}
+
+id KRGetObjectProperty(id obj, NSString *selectorName) {
+    if (!obj || !selectorName.length) {
+        return nil;
+    }
+    SEL sel = NSSelectorFromString(selectorName);
+    if (!sel || ![obj respondsToSelector:sel]) {
+        return nil;
+    }
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
+UIColor *KRColorCanvas(void) {
+    return [UIColor colorWithRed:0x09 / 255.0 green:0x0A / 255.0 blue:0x0D / 255.0 alpha:1.0];
+}
+UIColor *KRColorSurface(void) {
+    return [UIColor colorWithRed:0x12 / 255.0 green:0x14 / 255.0 blue:0x1A / 255.0 alpha:1.0];
+}
+UIColor *KRColorPanel(void) {
+    return [UIColor colorWithRed:0x18 / 255.0 green:0x1B / 255.0 blue:0x23 / 255.0 alpha:1.0];
+}
+UIColor *KRColorControl(void) {
+    return [UIColor colorWithRed:0x22 / 255.0 green:0x26 / 255.0 blue:0x31 / 255.0 alpha:1.0];
+}
+UIColor *KRColorBorder(void) {
+    return [UIColor colorWithRed:0x2B / 255.0 green:0x30 / 255.0 blue:0x3E / 255.0 alpha:0.95];
+}
+UIColor *KRColorTextPrimary(void) {
+    return [UIColor colorWithRed:0xF4 / 255.0 green:0xF6 / 255.0 blue:0xFA / 255.0 alpha:1.0];
+}
+UIColor *KRColorTextSecondary(void) {
+    return [UIColor colorWithRed:0x9B / 255.0 green:0xA3 / 255.0 blue:0xB4 / 255.0 alpha:1.0];
+}
+UIColor *KRColorTextMuted(void) {
+    return [UIColor colorWithRed:0x69 / 255.0 green:0x71 / 255.0 blue:0x84 / 255.0 alpha:1.0];
+}
+UIColor *KRColorAccentBlue(void) {
+    return [UIColor colorWithRed:0x5E / 255.0 green:0x8B / 255.0 blue:0xFF / 255.0 alpha:1.0];
+}
+UIColor *KRColorAccentViolet(void) {
+    return [UIColor colorWithRed:0x8B / 255.0 green:0x6B / 255.0 blue:0xFF / 255.0 alpha:1.0];
 }
 
 UIWindow *KRFindKeyWindow(void) {
