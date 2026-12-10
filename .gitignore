@@ -1,0 +1,13 @@
+Alight_Motion_*/
+*.ipa
+Payload/
+work/
+dist/
+build/
+tweak/build/
+K Mind/
+GEMINI.md
+Krypton Maker.md
+__pycache__/
+*.pyc
+.DS_Store

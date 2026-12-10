@@ -1,0 +1,69 @@
+name: Build and Sign KryptonOverhaul.dylib
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Target CFBundleIdentifier for downstream IPA repackaging"
+        required: false
+        default: "com.krypton.alightmotion"
+
+jobs:
+  build-dylib:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Python tools unit tests
+        run: python3 -m unittest discover -s tools -p "test_*.py" -v
+
+      - name: Build KryptonOverhaul.dylib (arm64-apple-ios14.4)
+        run: make -C tweak
+
+      - name: Verify Mach-O slice, install name, and linkage
+        run: |
+          file tweak/build/KryptonOverhaul.dylib
+          otool -D tweak/build/KryptonOverhaul.dylib
+          otool -L tweak/build/KryptonOverhaul.dylib
+
+      - name: Codesign KryptonOverhaul.dylib
+        env:
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$APPLE_P12_BASE64" ] && [ -n "$APPLE_SIGN_IDENTITY" ]; then
+            echo "Signing with configured Apple certificate..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/krypton-build.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            P12_PATH="$RUNNER_TEMP/cert.p12"
+            echo "$APPLE_P12_BASE64" | base64 --decode > "$P12_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$P12_PATH" -P "$APPLE_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            codesign --force --sign "$APPLE_SIGN_IDENTITY" --timestamp=none tweak/build/KryptonOverhaul.dylib
+            rm -f "$P12_PATH"
+          else
+            echo "No signing secrets configured; signing ad-hoc..."
+            codesign --force --sign - --timestamp=none tweak/build/KryptonOverhaul.dylib
+          fi
+          codesign --verify --verbose=2 tweak/build/KryptonOverhaul.dylib
+          shasum -a 256 tweak/build/KryptonOverhaul.dylib > tweak/build/KryptonOverhaul.dylib.sha256
+          cat tweak/build/KryptonOverhaul.dylib.sha256
+
+      - name: Upload KryptonOverhaul.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KryptonOverhaul-arm64-ios
+          path: |
+            tweak/build/KryptonOverhaul.dylib
+            tweak/build/KryptonOverhaul.dylib.sha256
+          retention-days: 30
