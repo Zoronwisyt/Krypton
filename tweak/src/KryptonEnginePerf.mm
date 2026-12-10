@@ -180,7 +180,7 @@ static NSDictionary *KREnhanceMetalPixelBufferAttrs(NSDictionary *orig) {
                                         DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
                                         dispatch_get_main_queue());
     if (_memSource) {
-        __weak typeof(self) weakSelf = self;
+        KryptonPerfMonitor * __weak weakSelf = self;
         dispatch_source_set_event_handler(_memSource, ^{
             [weakSelf onMemoryPressure:nil];
         });
