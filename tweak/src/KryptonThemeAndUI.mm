@@ -168,7 +168,7 @@ static UIColor *KRColorBorder(void) {
     auditBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
     auditBtn.backgroundColor = KRColorAccentBlue();
     auditBtn.layer.cornerRadius = 10.0;
-    auditBtn.heightAnchor.constraintEqualToConstant(46.0).active = YES;
+    [auditBtn.heightAnchor constraintEqualToConstant:46.0].active = YES;
     [auditBtn addTarget:self action:@selector(onRunAudit) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:auditBtn];
 
